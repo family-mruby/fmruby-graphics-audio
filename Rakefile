@@ -259,8 +259,28 @@ task :"check-port" do
   end
 end
 
-desc "Flash to ESP32"
+# The WROVER kept on the USB host PC (USB_HOST in fmruby-core/.env, the board
+# in local mode there: fmruby-core/tools/remote_usb/README.md) is flashed
+# there, at the host's own USB speed. BUSID= picks it; otherwise the one
+# local board whose chip is the image's (esp32). Writes what build/ holds.
+REMOTE_USB_TOOL = File.expand_path("../fmruby-core/tools/fmrb_remote_usb.rb", __dir__)
+
+def remote_flash_busid
+  return nil unless File.exist?(REMOTE_USB_TOOL) && ENV["PORT"].to_s.empty?
+  require REMOTE_USB_TOOL
+  return nil if FmrbRemoteUsb.setting("USB_HOST").to_s.empty?
+  FmrbRemoteUsb.target(chip: FmrbRemoteUsb.image_chip("build"), sel: ENV["BUSID"])
+rescue FmrbRemoteUsb::Error => e
+  warn "USB host: #{e.message}; flashing through this PC's port instead"
+  nil
+end
+
+desc "Flash to ESP32 (a WROVER kept on the USB host PC is flashed there, BUSID= picks it)"
 task :flash do
+  if (busid = remote_flash_busid)
+    sh "ruby", REMOTE_USB_TOOL, "flash", busid, "--build", "build"
+    next
+  end
   sh "#{DOCKER_CMD_PRIVILEGED} idf.py -p #{get_serial_port} flash"
 end
 
