@@ -78,6 +78,13 @@ int sprite_manager_get_image_size(sprite_image_id_t image_id,
 int sprite_manager_get_image_transparent(sprite_image_id_t image_id,
     uint8_t *out_color);
 
+/**
+ * @brief Change an image's color-key transparency after it was made.
+ * @return 0 on success, -1 if the image is not found.
+ */
+int sprite_manager_set_image_transparent(sprite_image_id_t image_id,
+    uint8_t transparent_color, bool use_transparent);
+
 // --- SpriteInstance API ---
 
 /**

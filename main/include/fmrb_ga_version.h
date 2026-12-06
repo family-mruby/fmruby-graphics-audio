@@ -12,7 +12,11 @@
 // into a sprite image as 0x01 (fmruby-core doc/pictures). Numbered 3.2.0
 // while 3.1.0 was being made and back to 3.1.0 for the release; link 7 tells
 // a GA built before these commands (link 6) apart.
-#define FMRB_GA_FW_VERSION "3.1.0"
+// 3.3.0 / link 8: the sprite image target is per canvas
+// (SET_SPRITE_IMAGE_TARGET names its canvas), SET_SPRITE_IMAGE_TRANSPARENT
+// (0x43), and efontJA_10 for set_font(:ja, 10) (fmruby-core
+// doc/area512_compat A4a). Numbered for the next release while it is made.
+#define FMRB_GA_FW_VERSION "3.3.0"
 
 // FMRB_LINK_VERSION: the one in fmruby-core (components/fmrb_wire), which
 // both sides are built from.

@@ -219,6 +219,16 @@ int sprite_manager_get_image_size(sprite_image_id_t image_id,
     return 0;
 }
 
+int sprite_manager_set_image_transparent(sprite_image_id_t image_id,
+    uint8_t transparent_color, bool use_transparent)
+{
+    sprite_image_state_t *img = find_image(image_id);
+    if (!img) return -1;
+    img->transparent_color = transparent_color;
+    img->use_transparent = use_transparent;
+    return 0;
+}
+
 int sprite_manager_get_image_transparent(sprite_image_id_t image_id,
     uint8_t *out_color)
 {

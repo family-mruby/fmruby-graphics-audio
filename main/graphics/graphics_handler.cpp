@@ -147,6 +147,11 @@ static uint16_t g_next_canvas_id = 1;
 // Canvas state structure
 typedef struct {
     uint16_t canvas_id;
+    // SET_SPRITE_IMAGE_TARGET: while non-zero, this canvas's drawing goes to
+    // that sprite image. Per canvas, so an app drawing into its picture never
+    // takes another app's drawing with it. Next to canvas_id, where the
+    // pointers below leave two bytes of padding anyway.
+    sprite_image_id_t image_target;
     LGFX_Sprite* draw_buffer;      // Drawing buffer (front buffer for user drawing)
     LGFX_Sprite* render_buffer;    // Rendering buffer (back buffer for composition)
     void* draw_buffer_mem;         // External memory for draw_buffer
@@ -226,7 +231,9 @@ static const uint8_t cursor_pattern[16][16] = {
 
 // Screen double buffer for compositing all canvases
 static uint16_t g_current_target = FMRB_CANVAS_SCREEN;  // 0=screen, other=canvas
-static sprite_image_id_t g_sprite_image_target = 0;      // 0=none, other=sprite image ID
+// The image target of drawing on the screen itself (canvas 0), which has no
+// canvas_state_t; every canvas keeps its own (canvas_state_t::image_target).
+static sprite_image_id_t g_screen_image_target = 0;
 static volatile bool g_graphics_initialized = false;  // Flag to prevent multiple initializations (volatile for cross-task access)
 
 // Image store for CREATE_IMAGE_FROM_FILE / DRAW_IMAGE / DELETE_IMAGE
@@ -360,6 +367,7 @@ static canvas_state_t* canvas_state_alloc(uint16_t canvas_id, uint16_t req_width
     canvas->clip_y = 0;
     canvas->clip_w = 0;   // 0 = no sprite clip (canvas bounds)
     canvas->clip_h = 0;
+    canvas->image_target = 0;
 
     // Allocate external memory for draw buffer from mempool
     canvas->draw_buffer_mem = fmrb_mempool_canvas_alloc_buffer();
@@ -885,17 +893,20 @@ static void composite_region(LGFX_Sprite* dst, const canvas_state_t* canvas,
 // before the cursor is baked in, and this keeps the two the same. It also
 // keeps the export from overwriting the saved background the render path
 // restores the cursor from.
-// Does this build carry the extra efont cuts (16px, and the 12px bold)?
+// Does this build carry the extra efont cuts (16px, the 12px bold, and 10px)?
 //
 // It does, on WROVER as well, and that was a measurement rather than a taste:
-// the two cuts add 776160 bytes to the image (834144 -> 1610304) and leave
-// 437184 bytes (21%) of the 2000K app partition free, well clear of the
-// 200KB the decision was pinned to (doc/picorabbit/report/p6.md in
-// fmruby-core). The cost is real -- the image nearly doubles, and so does the
-// time to flash it -- so this is the switch to flip if the partition ever
-// gets tight: at 0 the two cuts are dropped, a 16px request draws 12 and a
-// bold request draws the regular cut. The Ruby side carries a table of the
-// same shape (FmrbGfx::FONT_AVAILABLE), and it has to be edited to match.
+// the 16px and bold cuts added 776160 bytes to the image (834144 -> 1610304,
+// doc/picorabbit/report/p6.md in fmruby-core), and the 10px cut (for
+// set_font(:ja, 10), doc/area512_compat A4a) another 226176 (1629040 ->
+// 1855216). That leaves 192784 bytes (9%) of the 2000K app partition free:
+// a little under the 200KB line p6 pinned, which the user accepted on
+// 2026-12-06 for the 10px cut, no more fonts being planned. The cost is real
+// -- the image is more than double, and so is the time to flash it -- so
+// this is the switch to flip if the partition ever gets tight: at 0 the
+// three cuts are dropped, a 16px or 10px request draws 12 and a bold request
+// draws the regular cut. The Ruby side carries a table of the same shape
+// (FmrbGfx::FONT_AVAILABLE), and it has to be edited to match.
 #define FMRB_FONT_JA_EXTRA 1
 
 static LGFX_Sprite* compose_screen_buffer(bool with_cursor = true) {
@@ -1129,20 +1140,33 @@ static void graphics_handler_render_frame_internal() {
     ESP_LOGD(TAG, "Screen buffer pushed to display");
 }
 
-// Resolve drawing target from canvas_id, with sprite image override
-// When g_sprite_image_target is set, all drawing goes to the sprite image.
+// The sprite image an image target names, or NULL (and the target cleared)
+// when the image is gone.
+static LovyanGFX* image_target_sprite(sprite_image_id_t *target) {
+    LGFX_Sprite *spr = (LGFX_Sprite*)sprite_manager_get_image_sprite(*target);
+    if (spr) return spr;
+    ESP_LOGE(TAG, "Sprite image %u not found", *target);
+    *target = 0;
+    return nullptr;
+}
+
+// Resolve drawing target from canvas_id, with sprite image override: while
+// the canvas (or the screen) has an image target, its drawing goes to that
+// sprite image. Other canvases' drawing is not affected.
 static LovyanGFX* resolve_draw_target(uint16_t canvas_id) {
-    if (g_sprite_image_target != 0) {
-        LGFX_Sprite *spr = (LGFX_Sprite*)sprite_manager_get_image_sprite(g_sprite_image_target);
-        if (spr) return spr;
-        ESP_LOGE(TAG, "Sprite image %u not found", g_sprite_image_target);
-        g_sprite_image_target = 0;
-    }
     if (canvas_id == FMRB_CANVAS_SCREEN) {
+        if (g_screen_image_target != 0) {
+            LovyanGFX* spr = image_target_sprite(&g_screen_image_target);
+            if (spr) return spr;
+        }
         return g_lgfx;
     }
     canvas_state_t* canvas = canvas_state_find(canvas_id);
     if (canvas) {
+        if (canvas->image_target != 0) {
+            LovyanGFX* spr = image_target_sprite(&canvas->image_target);
+            if (spr) return spr;
+        }
         canvas->dirty = true;
         return canvas->draw_buffer;
     }
@@ -1222,7 +1246,7 @@ extern "C" void graphics_handler_cleanup(void) {
     // Clean up sprite system
     sprite_manager_cleanup();
     fmrb_sprite_pool_deinit();
-    g_sprite_image_target = 0;
+    g_screen_image_target = 0;
 
     // Free any uploaded 1bpp masks.
     for (int i = 0; i < MAX_MASK_STORE; i++) {
@@ -1496,12 +1520,15 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                         break;
                     case FMRB_LINK_GFX_FONT_FAMILY_JA:
                         // size=8 -> misaki (matches the system 8px UI height),
-                        // 12 and 16 -> efontJA (readability over compactness).
-                        // A size this build does not carry lands on 12.
+                        // 10, 12 and 16 -> efontJA (readability over
+                        // compactness). A size this build does not carry
+                        // lands on 12.
                         if (cmd->size == 8) {
                             target->setFont(&lgfx::fonts::misaki_8);
                         } else if (cmd->size == 16 && FMRB_FONT_JA_EXTRA) {
                             target->setFont(&lgfx::fonts::efontJA_16);
+                        } else if (cmd->size == 10 && FMRB_FONT_JA_EXTRA) {
+                            target->setFont(&lgfx::fonts::efontJA_10);
                         } else {
                             if (cmd->size != 12) {
                                 ESP_LOGW(TAG, "SET_FONT: no JA %upx, using 12",
@@ -1691,7 +1718,6 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
 
                 // Auto-cleanup all sprites belonging to this canvas
                 sprite_manager_delete_all_for_canvas(cmd->canvas_id);
-                g_sprite_image_target = 0;
 
                 // Auto-cleanup all 1bpp masks belonging to this canvas
                 int mask_freed = mask_store_free_for_canvas(cmd->canvas_id);
@@ -2657,8 +2683,32 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
             if (size < sizeof(fmrb_link_graphics_set_sprite_image_target_t)) break;
             const fmrb_link_graphics_set_sprite_image_target_t *cmd =
                 (const fmrb_link_graphics_set_sprite_image_target_t*)data;
-            g_sprite_image_target = cmd->image_id;  // 0 = reset to canvas
-            ESP_LOGD(TAG, "Sprite image target: %u", cmd->image_id);
+            // 0 = reset to canvas
+            if (cmd->canvas_id == FMRB_CANVAS_SCREEN) {
+                g_screen_image_target = cmd->image_id;
+            } else {
+                canvas_state_t* canvas = canvas_state_find(cmd->canvas_id);
+                if (!canvas) {
+                    ESP_LOGW(TAG, "Sprite image target: no canvas %u", cmd->canvas_id);
+                    return -1;
+                }
+                canvas->image_target = cmd->image_id;
+            }
+            ESP_LOGD(TAG, "Sprite image target: canvas=%u image=%u",
+                     cmd->canvas_id, cmd->image_id);
+            return 0;
+        }
+
+        case FMRB_LINK_GFX_SET_SPRITE_IMAGE_TRANSPARENT: {
+            if (size < sizeof(fmrb_link_graphics_set_sprite_image_transparent_t)) break;
+            const fmrb_link_graphics_set_sprite_image_transparent_t *cmd =
+                (const fmrb_link_graphics_set_sprite_image_transparent_t*)data;
+            if (sprite_manager_set_image_transparent(cmd->image_id, cmd->transparent_color,
+                                                     cmd->use_transparent != 0) != 0) {
+                ESP_LOGW(TAG, "SET_SPRITE_IMAGE_TRANSPARENT: image %u not found",
+                         cmd->image_id);
+                return -1;
+            }
             return 0;
         }
 
