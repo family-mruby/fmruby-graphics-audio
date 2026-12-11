@@ -392,7 +392,12 @@ static void send_key(int type, const SDL_Keysym *keysym) {
     hid_keyboard_event_t kbd;
     kbd.scancode = (uint8_t)keysym->scancode;
     kbd.keycode = (uint8_t)(keysym->sym & 0xFF);
-    kbd.modifier = (uint8_t)(keysym->mod & 0xFF);
+    /* The low byte carries Shift and Ctrl; Alt is folded into the bits SDL
+     * leaves unused there (fmrb_hid_event.h, HID_KBD_MOD_*). */
+    uint8_t mod = (uint8_t)(keysym->mod & (KMOD_SHIFT | KMOD_CTRL));
+    if (keysym->mod & KMOD_LALT) mod |= HID_KBD_MOD_LALT;
+    if (keysym->mod & KMOD_RALT) mod |= HID_KBD_MOD_RALT;
+    kbd.modifier = mod;
     send_input_event(type, &kbd, sizeof(kbd));
 }
 
