@@ -3,14 +3,26 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include "sdkconfig.h"   // CONFIG_IDF_TARGET_LINUX picks the table sizes
 #include "fmrb_link_protocol.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Limits
-#define SPRITE_MAX_IMAGES     64
+// Limits (doc/game_tiles_sprites/ S2 in fmruby-core; the values are in
+// fmrb_link_protocol.h). The ESP32 build is Retro's display side: its tables
+// hold the Retro numbers and do not grow with the wire's frame slots. The
+// Linux build is the simulator of either family: its tables hold the Modern
+// numbers, and INIT_DISPLAY's flags say which limits apply
+// (sprite_manager_set_modern).
+#ifdef CONFIG_IDF_TARGET_LINUX
+#define SPRITE_MAX_IMAGES     FMRB_SPRITE_MAX_IMAGES_MODERN
+#define SPRITE_TABLE_FRAMES   FMRB_SPRITE_MAX_FRAMES
+#else
+#define SPRITE_MAX_IMAGES     FMRB_SPRITE_MAX_IMAGES_RETRO
+#define SPRITE_TABLE_FRAMES   FMRB_SPRITE_MAX_FRAMES_RETRO
+#endif
 #define SPRITE_MAX_INSTANCES  128
 
 // Opaque handle types
@@ -28,6 +40,14 @@ int sprite_manager_init(void);
  * @brief Cleanup sprite manager
  */
 void sprite_manager_cleanup(void);
+
+/**
+ * @brief Choose the limits of the core's family (from INIT_DISPLAY's flags).
+ * Modern takes FMRB_SPRITE_MAX_IMAGES_MODERN images and FMRB_SPRITE_MAX_FRAMES
+ * frames, Retro FMRB_SPRITE_MAX_IMAGES_RETRO and FMRB_SPRITE_MAX_FRAMES_RETRO;
+ * neither goes past this build's tables. Retro until told.
+ */
+void sprite_manager_set_modern(bool modern);
 
 // --- SpriteImage API ---
 
@@ -91,7 +111,7 @@ int sprite_manager_set_image_transparent(sprite_image_id_t image_id,
  * @brief Create a sprite instance (placement)
  * @param canvas_id Parent canvas
  * @param image_ids Array of image IDs for animation frames
- * @param frame_count Number of frames (1..FMRB_SPRITE_MAX_FRAMES)
+ * @param frame_count Number of frames (1..the family's limit)
  * @param x Window-local X position
  * @param y Window-local Y position
  * @param z_order Z-order within window
@@ -131,6 +151,13 @@ void sprite_manager_set_instance_visible(sprite_instance_id_t instance_id,
  */
 void sprite_manager_set_instance_frame(sprite_instance_id_t instance_id,
     uint8_t frame_index);
+
+/**
+ * @brief Show only the rect (x, y, w, h) of the instance's image, cut to the
+ * image, with its top-left at the instance position. w or h 0: all of it.
+ */
+void sprite_manager_set_instance_source(sprite_instance_id_t instance_id,
+    int16_t x, int16_t y, uint16_t w, uint16_t h);
 
 // --- Bulk operations ---
 

@@ -2890,9 +2890,11 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
             if (size < sizeof(fmrb_link_graphics_create_sprite_instance_t)) break;
             const fmrb_link_graphics_create_sprite_instance_t *cmd =
                 (const fmrb_link_graphics_create_sprite_instance_t*)data;
-            // Copy image_ids to avoid unaligned access on packed struct
+            // Copy image_ids to avoid unaligned access on packed struct; a
+            // count past the slots is refused by the create below.
             uint16_t image_ids_copy[FMRB_SPRITE_MAX_FRAMES];
-            memcpy(image_ids_copy, cmd->image_ids, sizeof(uint16_t) * cmd->frame_count);
+            uint8_t n_ids = cmd->frame_count <= FMRB_SPRITE_MAX_FRAMES ? cmd->frame_count : 0;
+            memcpy(image_ids_copy, cmd->image_ids, sizeof(uint16_t) * n_ids);
             sprite_instance_id_t id = sprite_manager_create_instance(
                 cmd->canvas_id, image_ids_copy, cmd->frame_count,
                 cmd->x, cmd->y, cmd->z_order);
@@ -2935,6 +2937,15 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
             const fmrb_link_graphics_sprite_instance_set_frame_t *cmd =
                 (const fmrb_link_graphics_sprite_instance_set_frame_t*)data;
             sprite_manager_set_instance_frame(cmd->instance_id, cmd->frame_index);
+            return 0;
+        }
+
+        case FMRB_LINK_GFX_SET_SPRITE_SOURCE: {
+            if (size < sizeof(fmrb_link_graphics_set_sprite_source_t)) break;
+            const fmrb_link_graphics_set_sprite_source_t *cmd =
+                (const fmrb_link_graphics_set_sprite_source_t*)data;
+            sprite_manager_set_instance_source(cmd->instance_id, cmd->x, cmd->y,
+                                               cmd->w, cmd->h);
             return 0;
         }
 

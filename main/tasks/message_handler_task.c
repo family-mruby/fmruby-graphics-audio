@@ -2,6 +2,7 @@
 #include "fmrb_ga_version.h"
 #include "fmrb_link_protocol.h"
 #include "graphics_handler.h"
+#include "sprite_manager.h"
 #include "audio_handler.h"
 #include "audio_latency.h"
 #include "file_transfer_handler.h"
@@ -85,9 +86,12 @@ static int handle_control_message(uint8_t type, uint8_t seq, uint8_t sub_cmd,
         case FMRB_LINK_CONTROL_INIT_DISPLAY:
             if (payload_len >= sizeof(fmrb_control_init_display_t)) {
                 const fmrb_control_init_display_t *init_cmd = (const fmrb_control_init_display_t*)payload;
-                ESP_LOGI(TAG, "INIT_DISPLAY: %dx%d, %d-bit, margin=%d,%d",
+                ESP_LOGI(TAG, "INIT_DISPLAY: %dx%d, %d-bit, margin=%d,%d, flags=0x%02x",
                        init_cmd->width, init_cmd->height, init_cmd->color_depth,
-                       init_cmd->margin_x, init_cmd->margin_y);
+                       init_cmd->margin_x, init_cmd->margin_y, init_cmd->flags);
+                // The core's family: which sprite limits apply (the Linux
+                // build simulates either; the ESP32 build stays at Retro's).
+                sprite_manager_set_modern((init_cmd->flags & FMRB_LINK_DISPLAY_INIT_MODERN) != 0);
 
                 // init_display_callback stores params for graphics_task to compare
                 // Returns 0 = deferred (ACK sent later by graphics_task)
