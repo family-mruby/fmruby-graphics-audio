@@ -172,7 +172,21 @@ void mempool_stats(const mempool_t *pool, size_t *used_blocks, size_t *free_bloc
 // Canvas-specific implementation
 //---------------------------
 
+// The canvases the pool holds (fmrb_mempool.h): the Linux build is the
+// simulator of either family and holds Modern's number.
+#ifdef CONFIG_IDF_TARGET_LINUX
+#define CANVAS_POOL_CANVASES FMRB_CANVAS_MAX_CANVASES_MODERN
+#else
+#define CANVAS_POOL_CANVASES FMRB_CANVAS_MAX_CANVASES_RETRO
+#endif
+#define CANVAS_POOL_BUFFERS (CANVAS_POOL_CANVASES * 2)  // draw + render
+
 static mempool_t g_canvas_pool;
+#ifdef CONFIG_IDF_TARGET_LINUX
+// How many canvases the core's family may have (fmrb_mempool_canvas_set_modern).
+// The ESP32 build has no such variable: its pool is the Retro limit already.
+static int g_canvas_limit = FMRB_CANVAS_MAX_CANVASES_RETRO;
+#endif
 static bool g_canvas_pool_initialized = false;
 static size_t g_canvas_buffer_size = 0;  // Dynamic buffer size based on display
 #ifdef CONFIG_IDF_TARGET_LINUX
@@ -192,7 +206,7 @@ int fmrb_mempool_canvas_init(uint16_t width, uint16_t height, uint8_t color_dept
 
 #ifdef CONFIG_IDF_TARGET_LINUX
     // The Modern simulator's fullscreen apps draw on a 640x360 canvas while
-    // they hold the high-resolution screen. Host memory is plentiful (16
+    // they hold the high-resolution screen. Host memory is plentiful (20
     // buffers of 230,400 bytes), so every buffer can take one.
     g_canvas_max_w = width < FMRB_CANVAS_HIRES_WIDTH ? FMRB_CANVAS_HIRES_WIDTH : width;
     g_canvas_max_h = height < FMRB_CANVAS_HIRES_HEIGHT ? FMRB_CANVAS_HIRES_HEIGHT : height;
@@ -214,7 +228,7 @@ int fmrb_mempool_canvas_init(uint16_t width, uint16_t height, uint8_t color_dept
     use_psram = false;
 #endif
 
-    int ret = mempool_init(&g_canvas_pool, g_canvas_buffer_size, FMRB_CANVAS_MAX_BUFFERS, use_psram);
+    int ret = mempool_init(&g_canvas_pool, g_canvas_buffer_size, CANVAS_POOL_BUFFERS, use_psram);
     if (ret != 0) {
         ESP_LOGE(TAG, "Failed to initialize canvas memory pool");
         return -1;
@@ -227,10 +241,10 @@ int fmrb_mempool_canvas_init(uint16_t width, uint16_t height, uint8_t color_dept
     ESP_LOGI(TAG, "  - Buffer size: %zu bytes (%zu bytes/pixel)",
              g_canvas_buffer_size, bytes_per_pixel);
     ESP_LOGI(TAG, "  - Max buffers: %d (for %d canvases)",
-             FMRB_CANVAS_MAX_BUFFERS, FMRB_CANVAS_MAX_CANVASES);
+             CANVAS_POOL_BUFFERS, CANVAS_POOL_CANVASES);
     ESP_LOGI(TAG, "  - Total pool: %zu bytes (%.2f MB)",
-             g_canvas_buffer_size * FMRB_CANVAS_MAX_BUFFERS,
-             (float)(g_canvas_buffer_size * FMRB_CANVAS_MAX_BUFFERS) / (1024.0f * 1024.0f));
+             g_canvas_buffer_size * CANVAS_POOL_BUFFERS,
+             (float)(g_canvas_buffer_size * CANVAS_POOL_BUFFERS) / (1024.0f * 1024.0f));
 
     return 0;
 }
@@ -252,6 +266,16 @@ void* fmrb_mempool_canvas_alloc_buffer(void) {
         return NULL;
     }
 
+#ifdef CONFIG_IDF_TARGET_LINUX
+    size_t in_use = 0, available = 0;
+    fmrb_mempool_canvas_get_stats(&in_use, &available);
+    if (in_use >= (size_t)g_canvas_limit * 2) {
+        ESP_LOGE(TAG, "Canvas limit reached (%d canvases, %s)", g_canvas_limit,
+                 g_canvas_limit > FMRB_CANVAS_MAX_CANVASES_RETRO ? "Modern" : "Retro");
+        return NULL;
+    }
+#endif
+
     void *buffer = mempool_alloc(&g_canvas_pool);
     if (!buffer) {
         size_t used, free;
@@ -264,6 +288,16 @@ void* fmrb_mempool_canvas_alloc_buffer(void) {
     memset(buffer, 0, g_canvas_buffer_size);
 
     return buffer;
+}
+
+void fmrb_mempool_canvas_set_modern(bool modern) {
+#ifdef CONFIG_IDF_TARGET_LINUX
+    int want = modern ? FMRB_CANVAS_MAX_CANVASES_MODERN : FMRB_CANVAS_MAX_CANVASES_RETRO;
+    g_canvas_limit = want < CANVAS_POOL_CANVASES ? want : CANVAS_POOL_CANVASES;
+    ESP_LOGI(TAG, "Canvas limit: %d (%s)", g_canvas_limit, modern ? "Modern" : "Retro");
+#else
+    (void)modern;
+#endif
 }
 
 int fmrb_mempool_canvas_free_buffer(void *buffer) {

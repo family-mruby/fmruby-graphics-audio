@@ -12,8 +12,13 @@ extern "C" {
 
 // Canvas buffer configuration
 #define FMRB_CANVAS_BUFFER_BPP    1  // RGB332 format
-#define FMRB_CANVAS_MAX_CANVASES  8
-#define FMRB_CANVAS_MAX_BUFFERS   (FMRB_CANVAS_MAX_CANVASES * 2)  // 2 buffers per canvas (draw + render)
+// Canvases on the whole screen, two buffers each (draw + render). Retro's
+// display side (the ESP32 build) holds 8. The Linux build is the simulator of
+// either family: its pool holds Modern's 10 (two more for the four extra
+// canvases an app may make there, fmruby-core doc/game_tiles_sprites C1), and
+// INIT_DISPLAY's flags say which number applies (fmrb_mempool_canvas_set_modern).
+#define FMRB_CANVAS_MAX_CANVASES_RETRO   8
+#define FMRB_CANVAS_MAX_CANVASES_MODERN 10
 
 // The fullscreen high-resolution screen (SET_SCREEN_MODE). The Linux build
 // sizes every canvas buffer to hold a canvas of this size as well as one of
@@ -109,6 +114,13 @@ void* fmrb_mempool_canvas_alloc_buffer(void);
  * @return 0 on success, -1 if buffer not found in pool
  */
 int fmrb_mempool_canvas_free_buffer(void *buffer);
+
+/**
+ * @brief Choose the canvas limit of the core's family (from INIT_DISPLAY's
+ * flags): FMRB_CANVAS_MAX_CANVASES_MODERN or _RETRO, never past what the pool
+ * holds. Retro until told.
+ */
+void fmrb_mempool_canvas_set_modern(bool modern);
 
 /**
  * @brief Get canvas pool usage statistics

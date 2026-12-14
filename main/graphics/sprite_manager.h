@@ -159,6 +159,13 @@ void sprite_manager_set_instance_frame(sprite_instance_id_t instance_id,
 void sprite_manager_set_instance_source(sprite_instance_id_t instance_id,
     int16_t x, int16_t y, uint16_t w, uint16_t h);
 
+/**
+ * @brief Change the instance's z (a larger z is nearer), from the next
+ * composite on. The order within one z is not defined.
+ */
+void sprite_manager_set_instance_z(sprite_instance_id_t instance_id,
+    int16_t z_order);
+
 // --- Bulk operations ---
 
 /**

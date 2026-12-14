@@ -2949,6 +2949,14 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
             return 0;
         }
 
+        case FMRB_LINK_GFX_SET_SPRITE_Z: {
+            if (size < sizeof(fmrb_link_graphics_set_sprite_z_t)) break;
+            const fmrb_link_graphics_set_sprite_z_t *cmd =
+                (const fmrb_link_graphics_set_sprite_z_t*)data;
+            sprite_manager_set_instance_z(cmd->instance_id, cmd->z);
+            return 0;
+        }
+
         case FMRB_LINK_GFX_DELETE_ALL_SPRITES: {
             if (size < sizeof(fmrb_link_graphics_delete_all_sprites_t)) break;
             const fmrb_link_graphics_delete_all_sprites_t *cmd =

@@ -387,6 +387,14 @@ void sprite_manager_set_instance_source(sprite_instance_id_t instance_id,
     src->h = whole ? 0 : h;
 }
 
+void sprite_manager_set_instance_z(sprite_instance_id_t instance_id,
+    int16_t z_order)
+{
+    sprite_instance_state_t *inst = find_instance(instance_id);
+    if (!inst) return;
+    inst->z_order = z_order;
+}
+
 void sprite_manager_delete_all_for_canvas(uint16_t canvas_id) {
     int del_images = 0, del_instances = 0;
 
@@ -448,7 +456,8 @@ void sprite_manager_composite(uint16_t canvas_id, void *render_buffer_ptr) {
 
     if (count == 0) return;
 
-    // Sort by Z-order (ascending: lower Z drawn first)
+    // Sort by Z-order (ascending: lower Z drawn first). qsort is not stable,
+    // so the order within one z is not defined (sig/fmrb_gfx.rbs says so).
     qsort(s_sorted, count, sizeof(sprite_instance_state_t*), z_order_compare);
 
     // Composite each sprite onto render buffer
