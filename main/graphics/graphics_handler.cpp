@@ -1368,13 +1368,21 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                 LovyanGFX* blend_target = resolve_draw_target(cmd->canvas_id);
                 if (!blend_target) return -1;
                 LGFX_Sprite* sprite = static_cast<LGFX_Sprite*>(blend_target);
-                int16_t x_end = cmd->x + cmd->width;
-                int16_t y_end = cmd->y + cmd->height;
+                // The canvas holds RGB332 bytes: read the raw byte
+                // (readPixelValue; readPixel converts to RGB565) and write a
+                // uint8_t (drawPixel takes an int as RGB565/888). Clipped to
+                // the canvas, since readPixelValue does not check bounds.
+                int32_t x0 = cmd->x < 0 ? 0 : cmd->x;
+                int32_t y0 = cmd->y < 0 ? 0 : cmd->y;
+                int32_t x_end = (int32_t)cmd->x + cmd->width;
+                int32_t y_end = (int32_t)cmd->y + cmd->height;
+                if (x_end > sprite->width()) x_end = sprite->width();
+                if (y_end > sprite->height()) y_end = sprite->height();
                 if (cmd->mode == FMRB_BLEND_MODE_XOR) {
-                    for (int16_t py = cmd->y; py < y_end; py++) {
-                        for (int16_t px = cmd->x; px < x_end; px++) {
-                            uint8_t pixel = (uint8_t)sprite->readPixel(px, py);
-                            sprite->drawPixel(px, py, pixel ^ cmd->color);
+                    for (int32_t py = y0; py < y_end; py++) {
+                        for (int32_t px = x0; px < x_end; px++) {
+                            uint8_t pixel = (uint8_t)sprite->readPixelValue(px, py);
+                            sprite->drawPixel(px, py, (uint8_t)(pixel ^ cmd->color));
                         }
                     }
                 } else {
@@ -1382,16 +1390,16 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                     uint8_t add_r = (cmd->color >> 5) & 0x07;
                     uint8_t add_g = (cmd->color >> 2) & 0x07;
                     uint8_t add_b = cmd->color & 0x03;
-                    for (int16_t py = cmd->y; py < y_end; py++) {
-                        for (int16_t px = cmd->x; px < x_end; px++) {
-                            uint8_t pixel = (uint8_t)sprite->readPixel(px, py);
+                    for (int32_t py = y0; py < y_end; py++) {
+                        for (int32_t px = x0; px < x_end; px++) {
+                            uint8_t pixel = (uint8_t)sprite->readPixelValue(px, py);
                             uint8_t r = (pixel >> 5) & 0x07;
                             uint8_t g = (pixel >> 2) & 0x07;
                             uint8_t b = pixel & 0x03;
                             r = (r + add_r > 7) ? 7 : r + add_r;
                             g = (g + add_g > 7) ? 7 : g + add_g;
                             b = (b + add_b > 3) ? 3 : b + add_b;
-                            sprite->drawPixel(px, py, (r << 5) | (g << 2) | b);
+                            sprite->drawPixel(px, py, (uint8_t)((r << 5) | (g << 2) | b));
                         }
                     }
                 }
