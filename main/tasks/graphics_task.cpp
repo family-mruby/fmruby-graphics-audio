@@ -339,8 +339,50 @@ void graphics_task_stop(void) {
     task_running = 0;
 }
 
+// Composite pacing (doc/scroll_lab F1 in fmruby-core). The composite follows
+// the presents instead of a clock of its own: an app presenting every 33ms on
+// its clock and a composite every 33ms on this one beat against each other,
+// and while their phases overlap the jitter turns into a still frame followed
+// by a two-step frame (S0/S1).
+//   PRESENT_SETTLE_US        composite this long after the last present, so
+//                            the presents of one app frame (several canvases)
+//                            go out together rather than split across two
+//   MIN_COMPOSE_INTERVAL_US  presents closer than this to the last composite
+//                            a present asked for wait for it (at most 40 such
+//                            composites a second; a fallback composite does
+//                            not hold a present back beyond MIN_YIELD_US).
+//                            Well under 33ms, so a 30fps app's jitter never
+//                            makes its present wait and two of its frames
+//                            land in one composite
+//   MIN_YIELD_US             after a composite ends, leave the other tasks
+//                            on this core (message handler; the audio task
+//                            outranks this one anyway) at least as long as
+//                            the composite took, up to this much: a heavy
+//                            composite gets the old loop's 10ms floor, a
+//                            light one does not hold the next present back
+//   FALLBACK_PERIOD_US       with no present, composite on this period as
+//                            before (clock, cursor, apps that never present)
+static const uint32_t PRESENT_SETTLE_US       = 2000;
+static const uint32_t MIN_COMPOSE_INTERVAL_US = 25000;
+static const uint32_t MIN_YIELD_US            = 10000;
+static const uint32_t MIN_YIELD_FLOOR_US      = 1000;   // at least one tick
+static const uint32_t FALLBACK_PERIOD_US      = 33000;
+static const uint32_t LATE_MARGIN_US          = 10000;
+
+static TaskHandle_t s_graphics_task_handle = nullptr;
+static volatile uint32_t s_presents = 0;
+static volatile uint32_t s_last_present_us = 0;
+
+void graphics_task_note_present(void) {
+    s_last_present_us = (uint32_t)fmrb_now_us();
+    s_presents = s_presents + 1;
+    TaskHandle_t h = s_graphics_task_handle;
+    if (h) xTaskNotifyGive(h);
+}
+
 void graphics_task(void *pvParameters) {
     task_running = 1;
+    s_graphics_task_handle = xTaskGetCurrentTaskHandle();
     ESP_LOGI(TAG, "Graphics task started on core %d", xPortGetCoreID());
 
 #ifdef CONFIG_IDF_TARGET_LINUX
@@ -482,28 +524,22 @@ void graphics_task(void *pvParameters) {
 
     ESP_LOGI(TAG, "Host server running. Ready to receive commands.");
 
-    // Target frame period: 30 FPS (33ms). Frame deadline tracked across
-    // iterations so jitter in render time does not accumulate.
-    const uint32_t TARGET_FRAME_PERIOD_MS = 33;
-    // Minimum sleep per loop, even when behind schedule. Without this, a
-    // render time >= TARGET_FRAME_PERIOD_MS (e.g. heavy composite scenes)
-    // would leave zero time for other tasks on this core (msg_handler_task,
-    // audio_task) and the uart_slave MessageBuffer would back up. 10ms is
-    // chosen so that at any reasonable FreeRTOS tick rate the delay actually
-    // yields at least one full tick.
-    const uint32_t MIN_YIELD_MS = 10;
-
     // Main loop timing stats. Render time is measured in microseconds: at 30fps
-    // a composite costs a few ms, which the FreeRTOS tick (10ms on the Linux
-    // build) cannot resolve at all -- it reported render_avg=0ms.
+    // a composite costs a few ms, which the FreeRTOS tick cannot resolve.
     uint32_t loop_count = 0;
+    uint32_t by_present = 0;
     uint64_t total_render_us = 0;
     uint32_t max_render_us = 0;
     uint64_t total_disp_us = 0;
     uint32_t max_disp_us = 0;
     uint32_t late_frames = 0;
     uint32_t stats_last_ms = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
-    uint32_t next_frame_ms = stats_last_ms + TARGET_FRAME_PERIOD_MS;
+
+    uint32_t seen_presents = s_presents;
+    uint32_t compose_start_us = (uint32_t)fmrb_now_us() - FALLBACK_PERIOD_US;
+    uint32_t compose_end_us = compose_start_us;
+    uint32_t present_compose_us = compose_start_us;  // last composite a present asked for
+    uint32_t yield_us = MIN_YIELD_US;                 // floor after the last composite
 
     // Main loop
     while (task_running) {
@@ -521,6 +557,55 @@ void graphics_task(void *pvParameters) {
         }
 #endif
 
+        // When to composite next (see the constants above): a present makes
+        // it due once its burst has settled, no sooner than the minimum
+        // interval after the last composite and the yield floor after it
+        // ended; without presents the fallback period keeps the screen
+        // (clock, cursor, apps that never present) moving as before.
+        uint32_t now_us = (uint32_t)fmrb_now_us();
+        bool presented = (s_presents != seen_presents);
+        uint32_t wait_us;
+        if (presented) {
+            uint32_t since_present = now_us - s_last_present_us;
+            uint32_t since_last = now_us - present_compose_us;
+            uint32_t since_end = now_us - compose_end_us;
+            wait_us = 0;
+            if (since_present < PRESENT_SETTLE_US) wait_us = PRESENT_SETTLE_US - since_present;
+            if (since_last < MIN_COMPOSE_INTERVAL_US &&
+                MIN_COMPOSE_INTERVAL_US - since_last > wait_us) {
+                wait_us = MIN_COMPOSE_INTERVAL_US - since_last;
+            }
+            if (since_end < yield_us && yield_us - since_end > wait_us) {
+                wait_us = yield_us - since_end;
+            }
+        } else {
+            uint32_t since_start = now_us - compose_start_us;
+            uint32_t since_end = now_us - compose_end_us;
+            wait_us = since_start < FALLBACK_PERIOD_US ? FALLBACK_PERIOD_US - since_start : 0;
+            if (since_end < yield_us && yield_us - since_end > wait_us) {
+                wait_us = yield_us - since_end;
+            }
+        }
+        if (wait_us > 0) {
+            // A present wakes the wait early; the loop then works out again
+            // whether the composite is due (the burst may not have settled).
+            // Rounded up to whole ticks so a short wait still sleeps.
+            TickType_t ticks = (TickType_t)((wait_us + 999) / 1000 / portTICK_PERIOD_MS);
+            if (ticks == 0) ticks = 1;
+            ulTaskNotifyTake(pdTRUE, ticks);
+            continue;
+        }
+
+        // late: the task could not keep the fallback period (the old loop's
+        // "behind schedule").
+        if (now_us - compose_start_us > FALLBACK_PERIOD_US + LATE_MARGIN_US) late_frames++;
+        if (presented) {
+            by_present++;
+            present_compose_us = now_us;
+        }
+        seen_presents = s_presents;
+        compose_start_us = now_us;
+
         // One frame of drawing cost, split in two so a blocking handoff cannot
         // be mistaken for composite work: render_us is the Z-order composite,
         // disp_us is the panel/SHM handoff.
@@ -529,8 +614,13 @@ void graphics_task(void *pvParameters) {
         uint64_t render_done_us = fmrb_now_us();
 
         DISPLAY_INTERFACE->display();
+        uint64_t disp_done_us = fmrb_now_us();
+        compose_end_us = (uint32_t)disp_done_us;
+        yield_us = compose_end_us - compose_start_us;
+        if (yield_us < MIN_YIELD_FLOOR_US) yield_us = MIN_YIELD_FLOOR_US;
+        if (yield_us > MIN_YIELD_US) yield_us = MIN_YIELD_US;
         uint32_t render_us = (uint32_t)(render_done_us - render_start_us);
-        uint32_t disp_us = (uint32_t)(fmrb_now_us() - render_done_us);
+        uint32_t disp_us = (uint32_t)(disp_done_us - render_done_us);
 
         loop_count++;
         total_render_us += render_us;
@@ -545,11 +635,12 @@ void graphics_task(void *pvParameters) {
             // fps with one decimal place using fixed-point arithmetic.
             uint32_t fps_x10 = elapsed_ms > 0 ? (loop_count * 10000UL) / elapsed_ms : 0;
             uint32_t disp_avg_us = loop_count > 0 ? (uint32_t)(total_disp_us / loop_count) : 0;
-            ESP_LOGI(TAG, "loop: fps=%lu.%lu render_avg=%luus render_max=%luus disp_avg=%luus disp_max=%luus late=%lu (count=%lu/%lums)",
+            ESP_LOGI(TAG, "loop: fps=%lu.%lu render_avg=%luus render_max=%luus disp_avg=%luus disp_max=%luus late=%lu by_present=%lu (count=%lu/%lums)",
                      fps_x10 / 10, fps_x10 % 10, avg_us, max_render_us,
                      disp_avg_us, max_disp_us,
-                     late_frames, loop_count, elapsed_ms);
+                     late_frames, by_present, loop_count, elapsed_ms);
             loop_count = 0;
+            by_present = 0;
             total_render_us = 0;
             max_render_us = 0;
             total_disp_us = 0;
@@ -557,22 +648,6 @@ void graphics_task(void *pvParameters) {
             late_frames = 0;
             stats_last_ms = now;
         }
-
-        // Elapsed-time-based 30fps pacing with cooperative yield floor.
-        // - When render is light, sleep the remainder of the 33ms window.
-        // - When render is heavy (sleep_ms < MIN_YIELD_MS), still sleep the
-        //   minimum so msg_handler_task / audio_task on this core can run.
-        //   The deadline is resynced from the post-sleep moment so we do not
-        //   accumulate an ever-growing backlog.
-        int32_t sleep_ms = (int32_t)(next_frame_ms - now);
-        if (sleep_ms < (int32_t)MIN_YIELD_MS) {
-            if (sleep_ms <= 0) late_frames++;
-            sleep_ms = (int32_t)MIN_YIELD_MS;
-            next_frame_ms = now + MIN_YIELD_MS + TARGET_FRAME_PERIOD_MS;
-        } else {
-            next_frame_ms += TARGET_FRAME_PERIOD_MS;
-        }
-        lgfx::delay((uint32_t)sleep_ms);
     }
 
     ESP_LOGI(TAG, "Shutting down...");

@@ -20,6 +20,7 @@ extern "C" {
 #include "../mempool/fmrb_mempool.h"
 #include "../mempool/fmrb_sprite_pool.h"
 #include "sprite_manager.h"
+#include "../tasks/graphics_task.h"
 #include "gfx_vm.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -2352,6 +2353,8 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                     else screen_mode_late_present(src_canvas->canvas_id);
 #endif
                     xSemaphoreGive(g_canvas_mutex);
+                    // The frame is committed: let the render loop composite it.
+                    graphics_task_note_present();
                 }
 
                 return 0;
