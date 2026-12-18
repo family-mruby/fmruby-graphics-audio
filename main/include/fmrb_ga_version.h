@@ -16,7 +16,7 @@
 // (SET_SPRITE_IMAGE_TARGET names its canvas), SET_SPRITE_IMAGE_TRANSPARENT
 // (0x43), and efontJA_10 for set_font(:ja, 10) (fmruby-core
 // doc/area512_compat A4a). Numbered for the next release while it is made.
-#define FMRB_GA_FW_VERSION "3.3.0"
+#define FMRB_GA_FW_VERSION "3.6.0"
 
 // FMRB_LINK_VERSION: the one in fmruby-core (components/fmrb_wire), which
 // both sides are built from.
