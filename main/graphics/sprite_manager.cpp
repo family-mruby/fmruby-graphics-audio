@@ -100,6 +100,20 @@ static sprite_instance_state_t* find_instance(sprite_instance_id_t id) {
     return nullptr;
 }
 
+// Ids count up in a uint16_t and go round after 65,535 creations. Take the
+// next one that is not 0 (the error value) and not held by a live entry, so
+// a long-running app never gets an id that still names another one. The
+// pools are far smaller than the id space, so a free id comes within a few
+// steps; 0 only if every id were taken.
+template <typename Taken>
+static uint16_t take_free_id(uint16_t *next, Taken taken) {
+    for (uint32_t tries = 0; tries < 0x10000u; tries++) {
+        uint16_t id = (*next)++;
+        if (id != 0 && !taken(id)) return id;
+    }
+    return 0;
+}
+
 // Helper: find free image slot
 static sprite_image_state_t* find_free_image_slot(void) {
     for (int i = 0; i < SPRITE_MAX_IMAGES; i++) {
@@ -211,8 +225,8 @@ sprite_image_id_t sprite_manager_create_image(uint16_t canvas_id,
     spr->setColorDepth(lgfx::color_depth_t::rgb332_1Byte);
     spr->setBuffer(buf, width, height, lgfx::color_depth_t::rgb332_1Byte);
 
-    uint16_t id = s_next_image_id++;
-    if (s_next_image_id == 0) s_next_image_id = 1;  // Avoid 0
+    uint16_t id = take_free_id(&s_next_image_id,
+                               [](uint16_t i) { return find_image(i) != nullptr; });
 
     slot->id = id;
     slot->canvas_id = canvas_id;
@@ -320,8 +334,8 @@ sprite_instance_id_t sprite_manager_create_instance(uint16_t canvas_id,
         return 0;
     }
 
-    uint16_t id = s_next_instance_id++;
-    if (s_next_instance_id == 0) s_next_instance_id = 1;
+    uint16_t id = take_free_id(&s_next_instance_id,
+                               [](uint16_t i) { return find_instance(i) != nullptr; });
 
     slot->id = id;
     slot->canvas_id = canvas_id;

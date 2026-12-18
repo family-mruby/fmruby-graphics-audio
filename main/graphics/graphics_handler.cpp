@@ -145,6 +145,20 @@ static LovyanGFX* g_lgfx = nullptr;
 // Next canvas ID to allocate
 static uint16_t g_next_canvas_id = 1;
 
+// Ids count up in a uint16_t and go round after 65,535 creations. Take the
+// next one that is not 0 (the screen / the error value) and not held by a
+// live entry, so a long-running app never gets an id that still names
+// another one. The tables are far smaller than the id space, so a free id
+// comes within a few steps; 0 only if every id were taken.
+template <typename Taken>
+static uint16_t take_free_id(uint16_t *next, Taken taken) {
+    for (uint32_t tries = 0; tries < 0x10000u; tries++) {
+        uint16_t id = (*next)++;
+        if (id != 0 && !taken(id)) return id;
+    }
+    return 0;
+}
+
 // Canvas state structure
 typedef struct {
     uint16_t canvas_id;
@@ -1681,10 +1695,10 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                 const fmrb_link_graphics_create_canvas_t *cmd = (const fmrb_link_graphics_create_canvas_t*)data;
 
                 // Allocate new canvas ID (ignore cmd->canvas_id from client)
-                uint16_t canvas_id = g_next_canvas_id++;
-                if (canvas_id == 0xFFFF) {  // FMRB_CANVAS_INVALID
-                    canvas_id = g_next_canvas_id++;  // Skip invalid value
-                }
+                uint16_t canvas_id = take_free_id(&g_next_canvas_id, [](uint16_t i) {
+                    return i == 0xFFFF /* FMRB_CANVAS_INVALID */ ||
+                           canvas_state_find(i) != nullptr;
+                });
 
                 // Allocate canvas state (z_order and transparency settings applied
                 // before the canvas becomes visible to the render task)
@@ -1958,8 +1972,9 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                     ESP_LOGE(TAG, "CREATE_MASK: alloc failed (%u bytes)", (unsigned)mask_bytes);
                     break;
                 }
-                uint16_t new_id = g_next_mask_id++;
-                if (new_id == 0) new_id = g_next_mask_id++;  // skip 0 (reserved as error)
+                uint16_t new_id = take_free_id(&g_next_mask_id, [](uint16_t i) {
+                    return mask_store_find(i) != nullptr;
+                });
                 g_mask_store[slot].in_use = true;
                 g_mask_store[slot].mask_id = new_id;
                 g_mask_store[slot].canvas_id = cmd->canvas_id;
@@ -2519,7 +2534,12 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
             // Store raw PNG data for direct drawPng at draw time.
             // This ensures correct color rendering because drawPng handles
             // color conversion and alpha blending directly on the target canvas.
-            uint16_t new_id = g_next_image_id++;
+            uint16_t new_id = take_free_id(&g_next_image_id, [](uint16_t i) {
+                for (int k = 0; k < MAX_IMAGE_STORE; k++) {
+                    if (g_image_store[k].in_use && g_image_store[k].image_id == i) return true;
+                }
+                return false;
+            });
             g_image_store[slot].image_id = new_id;
             g_image_store[slot].sprite = nullptr;
             g_image_store[slot].png_data = png_data;  // Transfer ownership
