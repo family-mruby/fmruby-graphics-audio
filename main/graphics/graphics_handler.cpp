@@ -1357,6 +1357,27 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
             }
             break;
 
+        case FMRB_LINK_GFX_DRAW_LINES:
+            // Every line as DRAW_LINE draws it, in one write transaction.
+            if (size >= sizeof(fmrb_link_graphics_lines_t)) {
+                const fmrb_link_graphics_lines_t *cmd = (const fmrb_link_graphics_lines_t*)data;
+                if (size < fmrb_link_graphics_lines_size(cmd)) break;
+                LovyanGFX* target = resolve_draw_target(cmd->canvas_id);
+                if (!target) return -1;
+                const uint8_t *xy = data + sizeof(*cmd);
+                const uint8_t *cols = xy + (size_t)cmd->count * 8;
+                target->startWrite();
+                for (int i = 0; i < cmd->count; i++) {
+                    const size_t k = 4 * (size_t)i;
+                    target->drawLine(fmrb_link_graphics_lines_coord(xy, k), fmrb_link_graphics_lines_coord(xy, k + 1),
+                                     fmrb_link_graphics_lines_coord(xy, k + 2), fmrb_link_graphics_lines_coord(xy, k + 3),
+                                     (uint8_t)(cmd->per_line ? cols[i] : cmd->color));  // RGB332, as DRAW_LINE's
+                }
+                target->endWrite();
+                return 0;
+            }
+            break;
+
         case FMRB_LINK_GFX_DRAW_RECT:
             if (size >= sizeof(fmrb_link_graphics_rect_t)) {
                 const fmrb_link_graphics_rect_t *cmd = (const fmrb_link_graphics_rect_t*)data;
