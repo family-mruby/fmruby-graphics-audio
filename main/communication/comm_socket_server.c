@@ -296,6 +296,16 @@ static int comm_socket_receive(uint8_t *buf, size_t buf_size) {
     return 0;
 }
 
+static void comm_socket_presents_done(uint8_t total) {
+    if (client_fd == -1) return;
+    uint8_t frame[32];
+    size_t len;
+    if (fmrb_link_encode_presents(total, frame, sizeof(frame), &len) == 0 &&
+        FMRB_RETRY_EINTR(write(client_fd, frame, len)) != (ssize_t)len) {
+        ESP_LOGW(TAG, "Presents total not sent: %s", strerror(errno));
+    }
+}
+
 static void comm_socket_cleanup(void) {
     socket_server_stop();
     s_msg_buffer = NULL;
@@ -307,6 +317,7 @@ static const comm_interface_t socket_comm_impl = {
     .receive = comm_socket_receive,
     .process = comm_socket_process,
     .send_ack = socket_server_send_ack,
+    .presents_done = comm_socket_presents_done,
     .is_running = socket_server_is_running,
     .cleanup = comm_socket_cleanup
 };

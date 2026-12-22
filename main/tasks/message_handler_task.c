@@ -153,6 +153,12 @@ static int handle_graphics_message(uint8_t type, uint8_t seq, uint8_t sub_cmd,
     // Pass to graphics handler
     int result = graphics_handler_process_command(type, sub_cmd, seq, payload, payload_len);
 
+    // Counted whatever came of it: the core counts what it sent.
+    if (sub_cmd == FMRB_LINK_GFX_PUSH_CANVAS && comm->presents_done) {
+        static uint8_t s_presents_done;
+        comm->presents_done(++s_presents_done);
+    }
+
     // Only send per-message ACK when ACK_REQUIRED flag is set (e.g. CREATE_CANVAS).
     // Batch drawing commands are sent without this flag; their frame-level
     // ACK (STS_APP_OK) is handled by comm_spi_slave.

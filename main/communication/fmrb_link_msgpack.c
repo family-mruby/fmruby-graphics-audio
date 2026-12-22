@@ -205,25 +205,24 @@ int fmrb_link_decode_frame(const uint8_t *encoded_data, size_t encoded_len,
     }
 }
 
-int fmrb_link_encode_ack(uint8_t type, uint8_t seq,
-                         const uint8_t *response_data, uint16_t response_len,
-                         uint8_t *encoded_out, size_t encoded_out_size,
-                         size_t *encoded_len) {
+static int encode_response(uint8_t type, uint8_t seq, uint8_t sub_cmd,
+                           const uint8_t *response_data, uint16_t response_len,
+                           uint8_t *encoded_out, size_t encoded_out_size,
+                           size_t *encoded_len) {
     if (!encoded_out || !encoded_len) {
         return -1;
     }
 
-    // Build msgpack response: [type, seq, sub_cmd=0xF0 (ACK), payload]
+    // Build msgpack response: [type, seq, sub_cmd, payload]
     msgpack_sbuffer sbuf;
     msgpack_sbuffer_init(&sbuf);
     msgpack_packer pk;
     msgpack_packer_init(&pk, &sbuf, msgpack_sbuffer_write);
 
-    // Pack as array: [type, seq, 0xF0 (ACK), response_data]
     msgpack_pack_array(&pk, 4);
     msgpack_pack_uint8(&pk, type);
     msgpack_pack_uint8(&pk, seq);
-    msgpack_pack_uint8(&pk, 0xF0);  // ACK sub-command
+    msgpack_pack_uint8(&pk, sub_cmd);
 
     // Pack response data as binary
     if (response_data && response_len > 0) {
@@ -247,4 +246,18 @@ int fmrb_link_encode_ack(uint8_t type, uint8_t seq,
     *encoded_len = cobs_len + 1;
 
     return 0;
+}
+
+int fmrb_link_encode_ack(uint8_t type, uint8_t seq,
+                         const uint8_t *response_data, uint16_t response_len,
+                         uint8_t *encoded_out, size_t encoded_out_size,
+                         size_t *encoded_len) {
+    return encode_response(type, seq, FMRB_LINK_RESPONSE_MSG_ACK, response_data, response_len,
+                           encoded_out, encoded_out_size, encoded_len);
+}
+
+int fmrb_link_encode_presents(uint8_t total, uint8_t *encoded_out, size_t encoded_out_size,
+                              size_t *encoded_len) {
+    return encode_response(FMRB_LINK_TYPE_GRAPHICS, 0, FMRB_LINK_RESPONSE_MSG_PRESENTS,
+                           &total, 1, encoded_out, encoded_out_size, encoded_len);
 }

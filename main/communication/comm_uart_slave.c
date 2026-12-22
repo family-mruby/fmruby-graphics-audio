@@ -137,10 +137,15 @@ static int process_cobs_frame(const uint8_t *encoded_data, size_t encoded_len) {
 // Throughput statistics (forward declaration for send_response)
 static uint32_t s_stats_tx_bytes;
 
+// PUSH_CANVAS handled (message_handler_task), and the total last sent.
+static volatile uint8_t s_presents_done;
+static uint8_t s_presents_told;
+
 // Send ACK/response frame via UART
 static void send_response(uint8_t ack_seq, uint8_t status,
                           const uint8_t *data, uint16_t data_len) {
-    size_t frame_size = uart_link_build_frame(s_tx_buf, 0, ack_seq, status,
+    s_presents_told = s_presents_done;
+    size_t frame_size = uart_link_build_frame(s_tx_buf, s_presents_told, ack_seq, status,
                                               data, data_len);
     uart_write_bytes(UART_PORT_NUM, s_tx_buf, frame_size);
     s_stats_tx_bytes += frame_size;
@@ -326,6 +331,12 @@ static int uart_process(void) {
                       ack_item.data_len);
     }
 
+    // Presents finished since the last frame went out. An app may be asleep on
+    // them, with nothing more to send that would draw an answer.
+    if (s_presents_told != s_presents_done) {
+        send_response(0, UART_LINK_STS_PRESENTS, NULL, 0);
+    }
+
     uint8_t buf[128];
     int len = uart_read_bytes(UART_PORT_NUM, buf, sizeof(buf), pdMS_TO_TICKS(10));
     if (len <= 0) {
@@ -384,6 +395,10 @@ static int uart_send_ack(uint8_t type, uint8_t seq,
     ESP_LOGD(TAG, "ACK queued: type=%u seq=%u resp_len=%u data_len=%u",
            type, seq, response_len, item.data_len);
     return 0;
+}
+
+static void uart_presents_done(uint8_t total) {
+    s_presents_done = total;
 }
 
 static int uart_init(MessageBufferHandle_t msg_buffer) {
@@ -475,6 +490,7 @@ static const comm_interface_t uart_comm = {
     .receive = NULL,
     .process = uart_process,
     .send_ack = uart_send_ack,
+    .presents_done = uart_presents_done,
     .is_running = uart_is_running,
     .cleanup = uart_cleanup,
 };

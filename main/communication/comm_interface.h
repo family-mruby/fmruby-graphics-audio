@@ -57,6 +57,13 @@ typedef struct {
     int (*send_ack)(uint8_t type, uint8_t seq, const uint8_t *response_data, uint16_t response_len);
 
     /**
+     * The total of handled PUSH_CANVAS (8 bits, wraps) went up: tell the core,
+     * whose apps wait on it (fmruby-core doc/present_pacing). NULL: this link
+     * does not tell, and the core does not wait.
+     */
+    void (*presents_done)(uint8_t total);
+
+    /**
      * Check if communication interface is running
      * @return 1 if running, 0 otherwise
      */

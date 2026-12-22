@@ -41,6 +41,10 @@ int fmrb_link_encode_ack(uint8_t type, uint8_t seq,
                          uint8_t *encoded_out, size_t encoded_out_size,
                          size_t *encoded_len);
 
+/** The total of handled PUSH_CANVAS (RESPONSE_MSG_PRESENTS), framed as an ACK is. */
+int fmrb_link_encode_presents(uint8_t total, uint8_t *encoded_out, size_t encoded_out_size,
+                              size_t *encoded_len);
+
 #ifdef __cplusplus
 }
 #endif
