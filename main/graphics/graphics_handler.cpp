@@ -13,6 +13,7 @@
 extern "C" {
 #include "graphics_handler.h"
 #include "fmrb_link_protocol.h"
+#include "fmrb_tile_copy.h"
 #include "fmrb_gfx.h"
 #include "fmrb_bmp332.h"
 #include "esp_log.h"
@@ -964,11 +965,12 @@ static LGFX_Sprite* compose_screen_buffer(bool with_cursor = true) {
     const int screen_w = screen_buffer->width();
     const int screen_h = screen_buffer->height();
 
-    // If any visible canvas on top fully covers the screen with opaque content,
-    // the bg_canvas pixels will be entirely overwritten anyway. Skip the
-    // ~screen_w*screen_h memcpy in that case (e.g. fullscreen apps).
+    // The topmost visible canvas that covers the whole screen with opaque
+    // content (e.g. a fullscreen app): everything below it, the bg_canvas
+    // included, would be entirely overwritten, so none of it is copied.
+    size_t first = 0;
     bool bg_fully_covered = false;
-    for (size_t i = 0; i < g_canvas_count; i++) {
+    for (size_t i = g_canvas_count; i-- > 0;) {
         canvas_state_t* canvas = &g_canvases[i];
         if (canvas == bg_canvas) continue;
         if (!canvas->is_visible || !canvas->render_buffer) continue;
@@ -980,6 +982,7 @@ static LGFX_Sprite* compose_screen_buffer(bool with_cursor = true) {
         if (canvas->push_x != 0 || canvas->push_y != 0) continue;
         if (canvas->active_width < screen_w || canvas->active_height < screen_h) continue;
         bg_fully_covered = true;
+        first = i;
         break;
     }
 
@@ -992,7 +995,7 @@ static LGFX_Sprite* compose_screen_buffer(bool with_cursor = true) {
     taskYIELD();  // Yield after heavy background copy to avoid WDT
 
     // Composite all other visible canvases onto the background canvas
-    for (size_t i = 0; i < g_canvas_count; i++) {
+    for (size_t i = first; i < g_canvas_count; i++) {
         canvas_state_t* canvas = &g_canvases[i];
         if (canvas == bg_canvas) continue;
 #if defined(CONFIG_IDF_TARGET_LINUX)
@@ -1187,6 +1190,16 @@ static LovyanGFX* resolve_draw_target(uint16_t canvas_id) {
     }
     ESP_LOGE(TAG, "Canvas %u not found", canvas_id);
     return nullptr;
+}
+
+// Where a tile goes: the canvas, or the sprite image it is drawing into. The
+// screen itself is not a sprite and takes no tiles.
+static LGFX_Sprite* resolve_tile_target(uint16_t canvas_id) {
+    if (canvas_id == FMRB_CANVAS_SCREEN) {
+        ESP_LOGE(TAG, "Tile: screen target not supported");
+        return nullptr;
+    }
+    return static_cast<LGFX_Sprite*>(resolve_draw_target(canvas_id));
 }
 
 extern "C" int graphics_handler_init(void) {
@@ -2120,45 +2133,19 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                     ESP_LOGE(TAG, "DRAW_TILE: image %u not found", cmd->image_id);
                     return -1;
                 }
-                LGFX_Sprite *dst = nullptr;
-                if (cmd->canvas_id == FMRB_CANVAS_SCREEN) {
-                    ESP_LOGE(TAG, "DRAW_TILE: screen target not supported");
-                    return -1;
-                } else {
-                    canvas_state_t *canvas = canvas_state_find(cmd->canvas_id);
-                    if (!canvas || !canvas->draw_buffer) {
-                        ESP_LOGE(TAG, "DRAW_TILE: canvas %u not found", cmd->canvas_id);
-                        return -1;
-                    }
-                    dst = canvas->draw_buffer;
-                    canvas->dirty = true;
-                }
+                LGFX_Sprite *dst = resolve_tile_target(cmd->canvas_id);
+                if (!dst) return -1;
 
                 uint8_t transparent_color = 0;
                 bool has_transparent =
                     sprite_manager_get_image_transparent(cmd->image_id,
                                                          &transparent_color) == 1;
 
-                int sw = src->width();
-                int sh = src->height();
-                int src_x = cmd->src_x;
-                int src_y = cmd->src_y;
-                int w = cmd->w;
-                int h = cmd->h;
-                int dst_x = cmd->dst_x;
-                int dst_y = cmd->dst_y;
-
-                for (int yy = 0; yy < h; yy++) {
-                    int sy = src_y + yy;
-                    if (sy < 0 || sy >= sh) continue;
-                    for (int xx = 0; xx < w; xx++) {
-                        int sx = src_x + xx;
-                        if (sx < 0 || sx >= sw) continue;
-                        uint8_t pixel = (uint8_t)src->readPixelValue(sx, sy);
-                        if (has_transparent && pixel == transparent_color) continue;
-                        dst->drawPixel(dst_x + xx, dst_y + yy, pixel);
-                    }
-                }
+                const fmrb_tile_span_t t = {cmd->src_x, cmd->src_y, cmd->dst_x, cmd->dst_y,
+                                            cmd->w, cmd->h};
+                fmrb_tile_copy_8((const uint8_t *)src->getBuffer(), src->width(), src->height(),
+                                 (uint8_t *)dst->getBuffer(), dst->width(), dst->height(),
+                                 t, has_transparent, transparent_color);
                 return 0;
             }
             break;
@@ -2173,13 +2160,8 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                     ESP_LOGE(TAG, "DRAW_TILE_SCALED: image %u not found", cmd->image_id);
                     return -1;
                 }
-                canvas_state_t *canvas = canvas_state_find(cmd->canvas_id);
-                if (cmd->canvas_id == FMRB_CANVAS_SCREEN || !canvas || !canvas->draw_buffer) {
-                    ESP_LOGE(TAG, "DRAW_TILE_SCALED: canvas %u not found", cmd->canvas_id);
-                    return -1;
-                }
-                LGFX_Sprite *dst = canvas->draw_buffer;
-                canvas->dirty = true;
+                LGFX_Sprite *dst = resolve_tile_target(cmd->canvas_id);
+                if (!dst) return -1;
 
                 uint8_t transparent_color = 0;
                 bool has_transparent =
