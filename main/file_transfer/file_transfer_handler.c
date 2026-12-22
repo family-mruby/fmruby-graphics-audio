@@ -194,6 +194,7 @@ static int handle_data(uint8_t type, uint8_t seq,
         fclose(g_recv.fp);
         g_recv.fp = NULL;
         g_recv.active = false;
+        remove(g_recv.path);  // not a picture with its end missing
         return -1;
     }
 
@@ -222,9 +223,17 @@ static int handle_end(uint8_t type, uint8_t seq,
     const fmrb_link_file_transfer_end_t *cmd =
         (const fmrb_link_file_transfer_end_t *)payload;
 
-    fclose(g_recv.fp);
+    // The last part is written by fclose: on a full storage a small file
+    // fails there and nowhere else.
+    const bool closed = fclose(g_recv.fp) == 0;
     g_recv.fp = NULL;
     g_recv.active = false;
+
+    if (!closed) {
+        ESP_LOGE(TAG, "END: closing %s failed (storage full?)", g_recv.path);
+        remove(g_recv.path);
+        return -1;
+    }
 
     if (g_recv.received != cmd->total_size) {
         ESP_LOGE(TAG, "END: size mismatch, received=%u, expected=%u",
