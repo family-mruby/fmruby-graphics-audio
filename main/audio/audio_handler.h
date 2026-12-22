@@ -89,6 +89,8 @@ void audio_task_nsf_status(fmrb_audio_nsf_status_t *st);
  * clears 0x4015 on each so a held note does not keep sounding.
  */
 void audio_task_stop_all(void);
+/* Hold the song on MAIN where it is, or let it go on (pause / resume). */
+void audio_task_hold_main(bool held);
 
 /**
  * @brief Play FMSQ from a loaded slot

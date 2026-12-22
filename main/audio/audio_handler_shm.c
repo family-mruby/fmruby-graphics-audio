@@ -361,12 +361,14 @@ static int process_stop_command(void) {
 
 static int process_pause_command(void) {
     ESP_LOGI(TAG, "Pausing audio playback");
+    audio_task_hold_main(true);
     current_status = FMRB_AUDIO_STATUS_PAUSED;
     return 0;
 }
 
 static int process_resume_command(void) {
     ESP_LOGI(TAG, "Resuming audio playback");
+    audio_task_hold_main(false);
     current_status = FMRB_AUDIO_STATUS_PLAYING;
     return 0;
 }

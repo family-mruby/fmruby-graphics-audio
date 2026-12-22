@@ -180,7 +180,7 @@ static uint32_t main_gain_now(void) {
  * is over (the fade has reached silence, or it fell silent by itself). */
 static void nsf_end_after_mix(void) {
     nsf_player_t *p = g_nsf_player;
-    if (!p || !p->playing) return;
+    if (!p || !p->playing || apuif_main_is_held()) return;
     nsf_player_end_frame(p, apuif_main_level());
     if (!p->end.done) return;
     p->playing = 0;
@@ -378,6 +378,7 @@ int audio_task_nsf_play(const char *path, int track) {
 
     apuif_select(APUIF_INSTANCE_MAIN);
     nsf_player_start(g_nsf_player, track);
+    apuif_main_hold(0);
     g_nsf_gen++;
     return 0;
 }
@@ -410,6 +411,15 @@ void audio_task_stop_all(void) {
     apuif_write_reg(0x4015, 0x00);
     apuif_select(APUIF_INSTANCE_SUB);
     apuif_write_reg(0x4015, 0x00);
+    apuif_main_hold(0);
+}
+
+/* FmrbAudio#pause and #resume: the song on MAIN (NSF or FMSQ) stands still,
+ * its player and its APU both, and goes on from there. Effects on SUB and a
+ * WAV are not the song and keep sounding. "stop" and a new song on MAIN let
+ * go of the hold, so it cannot outlive the app that asked for it. */
+void audio_task_hold_main(bool held) {
+    apuif_main_hold(held);
 }
 
 int audio_task_fmsq_play_slot(uint32_t music_id, uint8_t instance) {
@@ -463,6 +473,7 @@ int audio_task_fmsq_play_slot(uint32_t music_id, uint8_t instance) {
     }
 
     fmsq_player_reset(player);
+    if (instance == 0) apuif_main_hold(0);
     ESP_LOGI(TAG, "FMSQ play_slot: track %lu on %s",
              (unsigned long)music_id, instance == 0 ? "MAIN" : "SUB");
 
@@ -600,7 +611,8 @@ void audio_task(void *pvParameters) {
 
     while (task_running) {
         /* Tick NSF player on main APU instance */
-        if (g_nsf_player && g_nsf_player->playing) {
+        const bool main_held = apuif_main_is_held();
+        if (!main_held && g_nsf_player && g_nsf_player->playing) {
             apuif_select(APUIF_INSTANCE_MAIN);
             nsf_player_tick(g_nsf_player);
         }
@@ -608,6 +620,7 @@ void audio_task(void *pvParameters) {
         /* Tick FMSQ players on whichever APU instances they were started
          * on. instance 0 = MAIN (with NSF), instance 1 = SUB (with SE). */
         for (int i = 0; i < 2; i++) {
+            if (i == 0 && main_held) continue;
             if (g_fmsq_players[i] && g_fmsq_players[i]->playing) {
                 apuif_select(i == 0 ? APUIF_INSTANCE_MAIN : APUIF_INSTANCE_SUB);
                 fmsq_player_tick(g_fmsq_players[i]);
@@ -673,7 +686,8 @@ void audio_task(void *pvParameters) {
 
     while (task_running) {
         /* Tick NSF player on main APU instance */
-        if (g_nsf_player && g_nsf_player->playing) {
+        const bool main_held = apuif_main_is_held();
+        if (!main_held && g_nsf_player && g_nsf_player->playing) {
             apuif_select(APUIF_INSTANCE_MAIN);
             nsf_player_tick(g_nsf_player);
         }
@@ -681,6 +695,7 @@ void audio_task(void *pvParameters) {
         /* Tick FMSQ players on whichever APU instances they were started
          * on. instance 0 = MAIN (with NSF), instance 1 = SUB (with SE). */
         for (int i = 0; i < 2; i++) {
+            if (i == 0 && main_held) continue;
             if (g_fmsq_players[i] && g_fmsq_players[i]->playing) {
                 apuif_select(i == 0 ? APUIF_INSTANCE_MAIN : APUIF_INSTANCE_SUB);
                 fmsq_player_tick(g_fmsq_players[i]);
