@@ -29,6 +29,7 @@ set(SRCS
     "mempool/tlsf/tlsf.c"
     "graphics/sprite_manager.cpp"
     "graphics/gfx_vm.cpp"
+    "graphics/partial_present.cpp"
     "file_transfer/file_transfer_handler.c"
 )
 
@@ -107,6 +108,17 @@ idf_component_register(
     REQUIRES ${REQUIRES}
     INCLUDE_DIRS ${INCLUDE_DIRS}
 )
+
+# Only what changed is composited and pushed (fmruby-core
+# doc/reference/partial_present.md). 2 builds in the check that compares every
+# frame with a whole one; anything else is the normal build. The Rakefile passes
+# it from the environment every time, so a build directory never keeps an old 2:
+#   FMRB_PARTIAL_PRESENT=2 rake build:linux
+set(FMRB_PARTIAL_PRESENT "1" CACHE STRING "2: the partial present with its pixel check")
+if(FMRB_PARTIAL_PRESENT STREQUAL "2")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE FMRB_PARTIAL_PRESENT=2)
+    message(STATUS "FMRB_PARTIAL_PRESENT=2: every frame is checked against a whole one")
+endif()
 
 # Test mode flags
 option(ENABLE_SPI_TEST "Enable SPI communication test" OFF)

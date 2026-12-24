@@ -158,6 +158,10 @@ end
 LINUX_BUILD_DIR = "build-linux"
 LINUX_SDKCONFIG = "#{LINUX_BUILD_DIR}/sdkconfig"
 LINUX_IDF_ARGS = "-B #{LINUX_BUILD_DIR} -DSDKCONFIG=#{LINUX_SDKCONFIG}"
+# FMRB_PARTIAL_PRESENT=2 builds in the pixel check of the partial present
+# (main/CMakeLists.txt). Always passed: CMake then configures again when it
+# differs from what the build directory has.
+CHECK_ARGS = "-DFMRB_PARTIAL_PRESENT=#{ENV['FMRB_PARTIAL_PRESENT'] == '2' ? 2 : 1}"
 ELF_NAME = "fmruby-graphics-audio.elf"
 
 # The sim build's stamp (fmrb_build_stamp.json): which sources it was made
@@ -199,7 +203,7 @@ namespace :build do
     # changed while it runs makes the build stale, as it should.
     stamp_state = stamp.state(CORE_DIR, "ga-linux")
     Rake::Task['set_target:linux'].invoke unless configured_for?(LINUX_BUILD_DIR, "linux")
-    sh "#{DOCKER_CMD} bash -c 'export IDF_TARGET=linux && idf.py --preview #{LINUX_IDF_ARGS} -DCMAKE_BUILD_TYPE=Debug build'"
+    sh "#{DOCKER_CMD} bash -c 'export IDF_TARGET=linux && idf.py --preview #{LINUX_IDF_ARGS} #{CHECK_ARGS} -DCMAKE_BUILD_TYPE=Debug build'"
     # Believe the ELF header, not this task's word: a Linux build directory
     # that somehow holds another ISA must not be stamped as good.
     elf = "#{LINUX_BUILD_DIR}/#{ELF_NAME}"
@@ -216,7 +220,7 @@ namespace :build do
     need_core!
     Rake::Task['set_target:esp32'].invoke unless configured_for?("build", "esp32")
     cmake_opts = ENV['CMAKE_OPTS'].to_s
-    sh "#{DOCKER_CMD} idf.py #{cmake_opts} build".squeeze(' ')
+    sh "#{DOCKER_CMD} idf.py #{CHECK_ARGS} #{cmake_opts} build".squeeze(' ')
   end
 end
 

@@ -97,6 +97,11 @@ static int handle_control_message(uint8_t type, uint8_t seq, uint8_t sub_cmd,
                 // extra canvases an app may make).
                 fmrb_mempool_canvas_set_modern((init_cmd->flags & FMRB_LINK_DISPLAY_INIT_MODERN) != 0);
 
+                // Only what changed is drawn unless this core asks for whole
+                // frames (SET_PARTIAL_PRESENT, after this ACK): what the one
+                // before it asked for does not outlive it.
+                graphics_handler_set_partial_present(true);
+
                 // init_display_callback stores params for graphics_task to compare
                 // Returns 0 = deferred (ACK sent later by graphics_task)
                 // Returns 1 = already initialized (ACK now)

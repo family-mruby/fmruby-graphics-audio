@@ -3,6 +3,7 @@
 
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
+#include "partial_present.h"
 
 extern "C" {
 #include "sprite_manager.h"
@@ -522,6 +523,15 @@ void sprite_manager_composite(uint16_t canvas_id, void *render_buffer_ptr) {
             img->sprite->pushSprite(render_buf, dx, dy, trans_color);
         } else {
             img->sprite->pushSprite(render_buf, dx, dy);
+        }
+        // For the partial present: where it is drawn now. Where it was is found
+        // by comparing the buffers (pp_commit).
+        {
+            int32_t kx, ky, kw, kh;
+            render_buf->getClipRect(&kx, &ky, &kw, &kh);
+            pp_note(canvas_id, (int)std::max<int32_t>(dx, kx), (int)std::max<int32_t>(dy, ky),
+                    (int)std::min<int32_t>(dx + img->width, kx + kw),
+                    (int)std::min<int32_t>(dy + img->height, ky + kh));
         }
         if (sub) render_buf->setClipRect(ox, oy, ow, oh);
     }

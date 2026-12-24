@@ -9,6 +9,7 @@
 // A PNG into a sprite image with the system's transparency rule; from the
 // fmruby-core checkout next to this one (main/CMakeLists.txt), not copied.
 #include "fmrb_png332_pngle.h"
+#include "partial_present.h"
 
 extern "C" {
 #include "graphics_handler.h"
@@ -23,6 +24,9 @@ extern "C" {
 #include "sprite_manager.h"
 #include "../tasks/graphics_task.h"
 #include "gfx_vm.h"
+#if FMRB_PARTIAL_PRESENT == 2
+#include "fmrb_time.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #if defined(CONFIG_IDF_TARGET_LINUX) || defined(LGFX_USE_SDL)
@@ -121,8 +125,18 @@ static void draw_tile_scaled(LGFX_Sprite *src, LGFX_Sprite *dst,
     }
 }
 
-// Present counter for stats
-static uint32_t s_present_count = 0;
+// Only what changed is composited and pushed (partial_present.h; fmruby-core
+// doc/reference/partial_present.md), until FMRB_LINK_GFX_SET_PARTIAL_PRESENT
+// asks for whole frames. The state is in PSRAM (pp_state).
+//
+// PP_DRAWS_ON names the canvas the current command draws on. The background is
+// shown as it is drawn, without a present, so its draw buffer has to be looked
+// at whenever a command may have touched it; the note is taken after the
+// command (graphics_handler_process_command), so a frame in the middle of one
+// is followed by another. A command that draws straight into a draw buffer
+// has to say so here.
+#define PP_SCREEN 0xFFFF
+#define PP_DRAWS_ON(id) (pp_state->drawing = (id))
 
 // Boot screen hand-off. Set when the core presents its first frame; until then
 // the render loop leaves the framebuffer alone so graphics_task's boot text
@@ -131,8 +145,9 @@ static bool s_first_present_seen = false;
 static bool s_boot_screen_cleared = false;
 
 extern "C" uint32_t graphics_handler_get_and_reset_present_count(void) {
-    uint32_t count = s_present_count;
-    s_present_count = 0;
+    if (!pp_state) return 0;
+    uint32_t count = pp_state->present_count;
+    pp_state->present_count = 0;
     return count;
 }
 
@@ -925,6 +940,10 @@ static void composite_region(LGFX_Sprite* dst, const canvas_state_t* canvas,
 // (FmrbGfx::FONT_AVAILABLE), and it has to be edited to match.
 #define FMRB_FONT_JA_EXTRA 1
 
+#if FMRB_PARTIAL_PRESENT == 2
+static LGFX_Sprite* s_pp_compose_into = nullptr;   // the check's own buffer
+#endif
+
 static LGFX_Sprite* compose_screen_buffer(bool with_cursor = true) {
     if (g_canvas_count == 0) {
         return NULL;  // No canvases to render
@@ -962,6 +981,9 @@ static LGFX_Sprite* compose_screen_buffer(bool with_cursor = true) {
         return NULL;  // No canvas with buffer ready yet
     }
     LGFX_Sprite* screen_buffer = bg_canvas->render_buffer;
+#if FMRB_PARTIAL_PRESENT == 2
+    if (s_pp_compose_into) screen_buffer = s_pp_compose_into;
+#endif
     const int screen_w = screen_buffer->width();
     const int screen_h = screen_buffer->height();
 
@@ -1142,11 +1164,249 @@ static void export_frame_mkdirs(const char *path)
 }
 #endif
 
+#if FMRB_PARTIAL_PRESENT == 2
+// The check (a build with FMRB_PARTIAL_PRESENT=2): composite the whole frame
+// into a buffer of its own and compare it with what is on the display, pixel
+// by pixel. The counts are printed every 5 s; BAD has to stay 0.
+typedef struct { uint32_t n, max; uint64_t sum; } pp_time_t;
+static struct {
+    pp_time_t part, full;       // frames that drew, microseconds
+    uint32_t still, px;
+    uint32_t last_ms;
+    uint32_t checked, raced, bad;                   // since the last print
+    uint32_t all_checked, all_raced, all_bad;
+} s_pp;
+
+static void pp_time(pp_time_t *t, uint32_t us) {
+    t->n++;
+    t->sum += us;
+    if (us > t->max) t->max = us;
+}
+
+static unsigned long pp_avg(const pp_time_t *t) {
+    return t->n ? (unsigned long)(t->sum / t->n) : 0;
+}
+
+static void pp_check(const pp_scene_t *sc) {
+    static LGFX_Sprite* ref = nullptr;
+    static uint8_t* mem = nullptr;
+    static uint32_t logged = 0;
+    if (ref && (ref->width() != sc->w || ref->height() != sc->h)) {
+        delete ref;
+        ref = nullptr;
+        free(mem);
+    }
+    if (!ref) {
+#ifdef CONFIG_IDF_TARGET_LINUX
+        mem = (uint8_t*)malloc((size_t)sc->w * sc->h + sc->w);
+#else
+        mem = (uint8_t*)heap_caps_malloc((size_t)sc->w * sc->h + sc->w, MALLOC_CAP_SPIRAM);
+#endif
+        if (!mem) return;
+        ref = new LGFX_Sprite();
+        ref->setColorDepth(8);
+        ref->setBuffer(mem, sc->w, sc->h, 8);
+    }
+    s_pp_compose_into = ref;
+    compose_screen_buffer(false);
+    s_pp_compose_into = nullptr;
+    // The cursor where this frame had it (the handler moves it any time).
+    const pp_overlay_t *c = &sc->cursor;
+    if (c->sprite) c->sprite->pushSprite(ref, c->x, c->y, c->key);
+
+    uint8_t* row = mem + (size_t)sc->w * sc->h;
+    uint32_t diff = 0;
+    int x0 = sc->w, y0 = sc->h, x1 = -1, y1 = -1;
+    const int w = sc->w < g_lgfx->width() ? sc->w : g_lgfx->width();
+    const int h = sc->h < g_lgfx->height() ? sc->h : g_lgfx->height();
+    for (int y = 0; y < h; y++) {
+        g_lgfx->readRect(0, y, w, 1, (lgfx::rgb332_t*)row);
+        const uint8_t* want = mem + (size_t)y * sc->w;
+        if (memcmp(row, want, (size_t)w) == 0) continue;
+        for (int x = 0; x < w; x++) {
+            if (row[x] == want[x]) continue;
+            diff++;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+        }
+    }
+    // A command drew on the background (or the display) since this frame took
+    // it in: the two pictures are of different moments. Another frame follows.
+    if (pp_state->bg_touched || pp_state->screen_touched || pp_state->drawing == PP_SCREEN ||
+        (pp_state->drawing != 0 && pp_state->drawing == pp_state->bg_id)) {
+        s_pp.raced++;
+        return;
+    }
+    s_pp.checked++;
+    if (!diff) return;
+    s_pp.bad++;
+    const pp_rect_t* r;
+    const int n = pp_last_rects(&r);
+    if (logged++ < 200) {
+        ESP_LOGE(TAG, "PP CHECK: %lu pixels differ in (%d,%d)-(%d,%d); drew %d rects, first (%d,%d)-(%d,%d)",
+                 (unsigned long)diff, x0, y0, x1, y1, n, n ? r[0].x0 : 0, n ? r[0].y0 : 0,
+                 n ? r[0].x1 : 0, n ? r[0].y1 : 0);
+    }
+}
+
+static void pp_report(void) {
+    const uint32_t now = (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS);
+    if (now - s_pp.last_ms < 5000) return;
+    s_pp.last_ms = now;
+    s_pp.all_checked += s_pp.checked;
+    s_pp.all_raced += s_pp.raced;
+    s_pp.all_bad += s_pp.bad;
+    ESP_LOGI(TAG, "PP %s: drew part n=%lu avg=%lu max=%lu px=%lu%%, whole n=%lu avg=%lu max=%lu us, still=%lu",
+             pp_state->on ? "partial" : "whole",
+             (unsigned long)s_pp.part.n, pp_avg(&s_pp.part), (unsigned long)s_pp.part.max,
+             s_pp.part.n ? (unsigned long)(s_pp.px / s_pp.part.n) : 0,
+             (unsigned long)s_pp.full.n, pp_avg(&s_pp.full), (unsigned long)s_pp.full.max,
+             (unsigned long)s_pp.still);
+    ESP_LOGI(TAG, "PP check: frames=%lu raced=%lu BAD=%lu (total %lu / %lu / %lu)",
+             (unsigned long)s_pp.checked, (unsigned long)s_pp.raced, (unsigned long)s_pp.bad,
+             (unsigned long)s_pp.all_checked, (unsigned long)s_pp.all_raced, (unsigned long)s_pp.all_bad);
+    memset(&s_pp.part, 0, sizeof(s_pp.part));
+    memset(&s_pp.full, 0, sizeof(s_pp.full));
+    s_pp.still = s_pp.px = s_pp.checked = s_pp.raced = s_pp.bad = 0;
+}
+#endif
+
+// One frame of what changed. False: draw the whole frame instead.
+//
+// Everything that decides the picture has to be in the layers, the cursor or a
+// pp_note / pp_force: what is left out is not seen as a change, and the old
+// picture stays on the display.
+static bool pp_render_frame(void) {
+    if (pp_state->on != pp_state->want) {
+        pp_state->on = pp_state->want;
+        // A whole frame uses the background's render buffer as the screen.
+        pp_state->bg_id = 0;
+        pp_force();
+        ESP_LOGI(TAG, "partial present: %s", pp_state->on ? "on" : "off (whole frames)");
+    }
+#if FMRB_PARTIAL_PRESENT == 2
+    pp_report();
+#endif
+    if (!pp_state->on || g_canvas_count == 0 || !s_first_present_seen) return false;
+#if FMRB_PARTIAL_PRESENT == 2
+    const uint32_t t0 = (uint32_t)fmrb_now_us();
+#endif
+    if (!s_boot_screen_cleared) {
+        g_lgfx->fillScreen(0x00);
+        s_boot_screen_cleared = true;
+        pp_force();
+    }
+
+    canvas_sort_by_zorder();
+    canvas_state_t* bg = nullptr;
+    for (size_t i = 0; i < g_canvas_count && !bg; i++) {
+        if (g_canvases[i].render_buffer) bg = &g_canvases[i];
+    }
+    if (!bg) return true;
+    const int w = bg->active_width, h = bg->active_height;
+    pp_scene_t sc = {};
+    sc.layers = pp_begin(w, h);
+    if (!sc.layers) return false;
+    sc.display = g_lgfx;
+    sc.w = w;
+    sc.h = h;
+
+    // The canvas everything below is hidden by, as compose_screen_buffer
+    // finds it.
+    size_t first = 0;
+    bool covered = false;
+    for (size_t i = g_canvas_count; i-- > 0 && !covered;) {
+        const canvas_state_t* c = &g_canvases[i];
+        if (c == bg || !c->is_visible || !c->render_buffer) continue;
+#if defined(CONFIG_IDF_TARGET_LINUX)
+        if (screen_mode_hide_on_base(c)) continue;
+#endif
+        if (c->region_count != 0 || c->use_transparent || c->push_x != 0 || c->push_y != 0) continue;
+        if (c->active_width < w || c->active_height < h) continue;
+        covered = true;
+        first = i;
+    }
+
+    // The background is shown as it is drawn: take in what the commands have
+    // drawn since the last frame. Its render buffer holds what is shown.
+    if (bg->canvas_id != pp_state->bg_id) {
+        canvas_state_t* old = canvas_state_find(pp_state->bg_id);
+        if (old) {
+            // An ordinary canvas now; its presents were left to this function.
+            old->draw_buffer->pushSprite(old->render_buffer, 0, 0);
+        }
+        pp_state->bg_id = bg->canvas_id;
+        pp_state->bg_touched = true;
+        pp_force();
+    }
+    if (!covered && pp_state->bg_touched) {
+        pp_state->bg_touched = false;
+        pp_commit(bg->canvas_id, (const uint8_t*)bg->draw_buffer->getBuffer(),
+                  (uint8_t*)bg->render_buffer->getBuffer(), w, h);
+    }
+    if (pp_state->screen_touched) {
+        pp_state->screen_touched = false;
+        pp_force();
+    }
+
+    for (size_t i = first; i < g_canvas_count && sc.count < PP_MAX_LAYERS; i++) {
+        canvas_state_t* c = &g_canvases[i];
+        const bool is_bg = (c == bg);
+        if (is_bg ? covered : (!c->is_visible || !c->render_buffer)) continue;
+#if defined(CONFIG_IDF_TARGET_LINUX)
+        if (!is_bg && screen_mode_hide_on_base(c)) continue;
+#endif
+        c->dirty = false;
+        pp_layer_t* l = &sc.layers[sc.count++];
+        l->buf = (const uint8_t*)c->render_buffer->getBuffer();
+        l->id = c->canvas_id;
+        l->w = (int16_t)c->active_width;
+        l->h = (int16_t)c->active_height;
+        if (is_bg) continue;   // at the origin, opaque, whole, whatever it asks
+        l->x = c->push_x;
+        l->y = c->push_y;
+        l->keyed = c->use_transparent;
+        l->key = c->transparent_color;
+        l->region_count = c->region_count;
+        memcpy(l->regions, c->regions, (size_t)c->region_count * sizeof(l->regions[0]));
+    }
+    if (g_cursor_visible && g_cursor_sprite) {
+        pp_overlay_t* o = &sc.cursor;
+        o->sprite = g_cursor_sprite;
+        o->x = (int16_t)g_cursor_x;
+        o->y = (int16_t)g_cursor_y;
+        o->w = o->h = 16;
+        o->key = CURSOR_TRANSPARENT_COLOR;
+    }
+
+    const int32_t px = pp_render(&sc);
+#if FMRB_PARTIAL_PRESENT == 2
+    const uint32_t us = (uint32_t)fmrb_now_us() - t0;
+    if (px == 0) s_pp.still++;
+    else if (px >= (int32_t)w * h) pp_time(&s_pp.full, us);
+    else {
+        pp_time(&s_pp.part, us);
+        s_pp.px += (uint32_t)(px * 100 / ((int32_t)w * h));
+    }
+    // Every frame that drew, and now and then one that found nothing to draw.
+    static uint32_t still;
+    if (px != 0 || ++still % 10 == 0) pp_check(&sc);
+#endif
+    if (px) taskYIELD();
+    return true;
+}
+
 static void graphics_handler_render_frame_internal() {
 #if defined(CONFIG_IDF_TARGET_LINUX)
     if (!s_first_present_seen) return;  // the boot screen stays (compose_screen_buffer)
-    if (screen_mode_render_frame()) return;
+    if (screen_mode_render_frame()) {
+        pp_force();   // the display was drawn on, or changed size
+        return;
+    }
 #endif
+    if (pp_render_frame()) return;
     LGFX_Sprite* screen_buffer = compose_screen_buffer();
     if (!screen_buffer) {
         return;
@@ -1177,6 +1437,7 @@ static LovyanGFX* resolve_draw_target(uint16_t canvas_id) {
             LovyanGFX* spr = image_target_sprite(&g_screen_image_target);
             if (spr) return spr;
         }
+        PP_DRAWS_ON(PP_SCREEN);
         return g_lgfx;
     }
     canvas_state_t* canvas = canvas_state_find(canvas_id);
@@ -1186,6 +1447,7 @@ static LovyanGFX* resolve_draw_target(uint16_t canvas_id) {
             if (spr) return spr;
         }
         canvas->dirty = true;
+        PP_DRAWS_ON(canvas_id);
         return canvas->draw_buffer;
     }
     ESP_LOGE(TAG, "Canvas %u not found", canvas_id);
@@ -1224,6 +1486,11 @@ extern "C" int graphics_handler_init(void) {
     g_canvas_mutex = xSemaphoreCreateMutex();
     if (!g_canvas_mutex) {
         ESP_LOGE(TAG, "Failed to create canvas mutex");
+        return -1;
+    }
+
+    if (!pp_init()) {
+        ESP_LOGE(TAG, "No memory for the partial present state");
         return -1;
     }
 
@@ -1329,7 +1596,23 @@ extern "C" void graphics_handler_render_frame(void) {
 // Use comm_interface send_ack function
 // (No forward declaration needed - using COMM_INTERFACE macro)
 
+static int process_command(uint8_t msg_type, uint8_t cmd_type, uint8_t seq, const uint8_t *data, size_t size);
+
 extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_type, uint8_t seq, const uint8_t *data, size_t size) {
+    if (!pp_state) return -1;   // not initialized
+    const int ret = process_command(msg_type, cmd_type, seq, data, size);
+    // After the command: see PP_DRAWS_ON.
+    if (pp_state->drawing == PP_SCREEN) pp_state->screen_touched = true;
+    else if (pp_state->drawing != 0 && pp_state->drawing == pp_state->bg_id) pp_state->bg_touched = true;
+    pp_state->drawing = 0;
+    return ret;
+}
+
+extern "C" void graphics_handler_set_partial_present(bool on) {
+    if (pp_state) pp_state->want = on;   // followed by the next frame
+}
+
+static int process_command(uint8_t msg_type, uint8_t cmd_type, uint8_t seq, const uint8_t *data, size_t size) {
     if (!g_lgfx) {
         return -1;
     }
@@ -2098,6 +2381,7 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                     }
                     dst = canvas->draw_buffer;
                     canvas->dirty = true;
+                    PP_DRAWS_ON(cmd->canvas_id);
                 }
 
                 int mw = mask->width;
@@ -2217,6 +2501,10 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                 canvas->active_width = (uint16_t)cmd->width;
                 canvas->active_height = (uint16_t)cmd->height;
 #endif
+                // The buffers are read with a new row length from here on, and
+                // a change noted before is in the old one.
+                PP_DRAWS_ON(cmd->canvas_id);
+                pp_note(cmd->canvas_id, 0, 0, canvas->active_width, canvas->active_height);
 
                 // Reconfigure sprites with new dimensions (reusing same memory buffers)
                 canvas->draw_buffer->setBuffer(canvas->draw_buffer_mem,
@@ -2299,6 +2587,7 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                 if (cmd->dest_canvas_id == FMRB_CANVAS_RENDER) {
                     // Push to own render_buffer at (0,0), save position for later screen rendering
                     // Lock to prevent render_frame from reading while we update
+                    PP_DRAWS_ON(src_canvas->canvas_id);
                     xSemaphoreTake(g_canvas_mutex, portMAX_DELAY);
                     dst = src_canvas->render_buffer;
                     dst_name = "render_canvas";
@@ -2313,13 +2602,14 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                     }
 #endif
                     s_first_present_seen = true;
-                    s_present_count++;
+                    pp_state->present_count++;
                     push_x = 0;
                     push_y = 0;
                 } else if(cmd->dest_canvas_id == 0) {
                     // Push directly to screen at specified position
                     dst = g_lgfx;
                     dst_name = "screen";
+                    PP_DRAWS_ON(PP_SCREEN);
                     push_x = cmd->x;
                     push_y = cmd->y;
                 } else {
@@ -2339,8 +2629,21 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                        push_x, push_y, (int)cmd->x, (int)cmd->y);
 
                 // Since setBuffer configures sprite to active size, pushSprite transfers only active region
-                if (cmd->use_transparency) {
+                const bool to_render = cmd->dest_canvas_id == FMRB_CANVAS_RENDER;
+                const bool is_bg = to_render && pp_state->on && src_canvas->canvas_id == pp_state->bg_id;
+                if (is_bg) {
+                    // The next frame takes the background in (pp_render_frame).
+                } else if (to_render && pp_state->on && !cmd->use_transparency) {
+                    pp_commit(src_canvas->canvas_id,
+                              (const uint8_t*)src_sprite->getBuffer(),
+                              (uint8_t*)src_canvas->render_buffer->getBuffer(),
+                              src_canvas->active_width, src_canvas->active_height);
+                } else if (cmd->use_transparency) {
                     src_sprite->pushSprite(dst, push_x, push_y, cmd->transparent_color);
+                    if (to_render) {
+                        pp_note(src_canvas->canvas_id, 0, 0,
+                                src_canvas->active_width, src_canvas->active_height);
+                    }
                     ESP_LOGD(TAG, "Canvas pushed with transparency: ID=%u to %s at (%d,%d), transp=0x%02x",
                            cmd->canvas_id, dst_name, push_x, push_y, cmd->transparent_color);
                 } else {
@@ -2353,7 +2656,8 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                 // user area instead of over the frame it just drew. It is
                 // applied here and dropped again because setBuffer() on resize
                 // would silently reset a clip left on the sprite.
-                if (cmd->dest_canvas_id == FMRB_CANVAS_RENDER && src_canvas->render_buffer) {
+                // The background's are never shown.
+                if (to_render && !is_bg && src_canvas->render_buffer) {
                     bool clipped = (src_canvas->clip_w > 0 && src_canvas->clip_h > 0);
                     if (clipped) {
                         src_canvas->render_buffer->setClipRect(
@@ -2409,6 +2713,8 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                 LGFX_Sprite *fb = screen_mode_picture();
                 if (!fb) fb = compose_screen_buffer(false);
                 bool ok = fb ? export_frame_bmp(fb, full_path) : false;
+                // The picture was made in the background's render buffer.
+                pp_state->bg_id = 0;
                 xSemaphoreGive(g_canvas_mutex);
                 if (ok) {
                     ESP_LOGI(TAG, "EXPORT_FRAME: wrote %s", full_path);
@@ -2597,6 +2903,7 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
 
             // Draw PNG directly onto target (correct color/alpha handling)
             if (entry->png_data && entry->png_data_len > 0) {
+                PP_DRAWS_ON(cmd->canvas_id == FMRB_CANVAS_SCREEN ? PP_SCREEN : cmd->canvas_id);
                 if (cmd->canvas_id == FMRB_CANVAS_SCREEN) {
                     g_lgfx->drawPng(entry->png_data, entry->png_data_len,
                                     cmd->x, cmd->y, 0, 0, 0, 0, scale_x, scale_y);
@@ -2650,6 +2957,14 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
             ESP_LOGW(TAG, "DELETE_IMAGE: id=%u not found", cmd->image_id);
             return 0;
         }
+
+        case FMRB_LINK_GFX_SET_PARTIAL_PRESENT:
+            if (size >= sizeof(fmrb_link_graphics_partial_present_t)) {
+                graphics_handler_set_partial_present(
+                    ((const fmrb_link_graphics_partial_present_t *)data)->on != 0);
+                return 0;
+            }
+            break;
 
         case FMRB_LINK_GFX_SET_OUTPUT_LEVEL: {
             if (size < 1) return -1;
@@ -3034,6 +3349,7 @@ extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_ty
                 ESP_LOGE(TAG, "EXEC_PROG: canvas %u not found", cmd->canvas_id);
                 return -1;
             }
+            PP_DRAWS_ON(cmd->canvas_id);
             gfx_vm_exec_prog(cmd->canvas_id, cmd->prog_id,
                              reg_updates, cmd->reg_count,
                              (void *)canvas->draw_buffer);

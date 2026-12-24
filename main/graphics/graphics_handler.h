@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include "fmrb_link_protocol.h"
 
@@ -38,6 +39,12 @@ int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_type, uint8_t
  * Should be called periodically (e.g., every frame in main loop).
  */
 void graphics_handler_render_frame(void);
+
+/**
+ * @brief Composite and push only what changed (the default), or the whole
+ *        frame every time, from the next frame on. Callable from any task.
+ */
+void graphics_handler_set_partial_present(bool on);
 
 #ifdef __cplusplus
 }
