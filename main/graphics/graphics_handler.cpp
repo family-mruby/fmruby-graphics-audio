@@ -9,6 +9,7 @@
 // A PNG into a sprite image with the system's transparency rule; from the
 // fmruby-core checkout next to this one (main/CMakeLists.txt), not copied.
 #include "fmrb_png332_pngle.h"
+#include "fmrb_png_data.hpp"
 #include "partial_present.h"
 
 extern "C" {
@@ -1600,7 +1601,19 @@ static int process_command(uint8_t msg_type, uint8_t cmd_type, uint8_t seq, cons
 
 extern "C" int graphics_handler_process_command(uint8_t msg_type, uint8_t cmd_type, uint8_t seq, const uint8_t *data, size_t size) {
     if (!pp_state) return -1;   // not initialized
-    const int ret = process_command(msg_type, cmd_type, seq, data, size);
+    int ret = process_command(msg_type, cmd_type, seq, data, size);
+    if (ret < 0 && cmd_type == FMRB_LINK_GFX_CREATE_IMAGE_FROM_FILE) {
+        // The core waits for the image id, and for seconds when nothing comes:
+        // id 0 says at once that there is no image, as the core's own display
+        // side does.
+        const fmrb_link_graphics_image_created_t none = {};
+#if defined(CONFIG_IDF_TARGET_LINUX) || defined(LGFX_USE_SDL)
+        socket_server_send_ack(msg_type, seq, (const uint8_t *)&none, sizeof(none));
+#else
+        COMM_INTERFACE->send_ack(msg_type, seq, (const uint8_t *)&none, sizeof(none));
+#endif
+        ret = 1;  // ACK already sent
+    }
     // After the command: see PP_DRAWS_ON.
     if (pp_state->drawing == PP_SCREEN) pp_state->screen_touched = true;
     else if (pp_state->drawing != 0 && pp_state->drawing == pp_state->bg_id) pp_state->bg_touched = true;
@@ -2833,6 +2846,14 @@ static int process_command(uint8_t msg_type, uint8_t cmd_type, uint8_t seq, cons
             uint16_t png_w = g_lgfx->width();
             uint16_t png_h = g_lgfx->height();
             if (file_size >= 24 && png_data[0] == 0x89 && png_data[1] == 0x50) {
+                // A size no picture has (0, or past 16 bits) is a broken file; the
+                // decoder's row buffer is worked out from it without a check.
+                if ((!png_data[18] && !png_data[19]) || (!png_data[22] && !png_data[23]) ||
+                    png_data[16] || png_data[17] || png_data[20] || png_data[21]) {
+                    ESP_LOGE(TAG, "CREATE_IMAGE_FROM_FILE: broken PNG header");
+                    free(png_data);
+                    return -1;
+                }
                 png_w = (png_data[16] << 24) | (png_data[17] << 16) | (png_data[18] << 8) | png_data[19];
                 png_h = (png_data[20] << 24) | (png_data[21] << 16) | (png_data[22] << 8) | png_data[23];
                 // Clamp to screen size
@@ -2904,15 +2925,16 @@ static int process_command(uint8_t msg_type, uint8_t cmd_type, uint8_t seq, cons
             // Draw PNG directly onto target (correct color/alpha handling)
             if (entry->png_data && entry->png_data_len > 0) {
                 PP_DRAWS_ON(cmd->canvas_id == FMRB_CANVAS_SCREEN ? PP_SCREEN : cmd->canvas_id);
+                FmrbPngData png(entry->png_data, entry->png_data_len);
                 if (cmd->canvas_id == FMRB_CANVAS_SCREEN) {
-                    g_lgfx->drawPng(entry->png_data, entry->png_data_len,
+                    g_lgfx->drawPng(&png,
                                     cmd->x, cmd->y, 0, 0, 0, 0, scale_x, scale_y);
                     ESP_LOGD(TAG, "DRAW_IMAGE: id=%u at (%d,%d) scale=%.2fx%.2f on screen",
                             cmd->image_id, cmd->x, cmd->y, scale_x, scale_y);
                 } else {
                     canvas_state_t *canvas = canvas_state_find(cmd->canvas_id);
                     if (canvas && canvas->draw_buffer) {
-                        canvas->draw_buffer->drawPng(entry->png_data, entry->png_data_len,
+                        canvas->draw_buffer->drawPng(&png,
                                                      cmd->x, cmd->y, 0, 0, 0, 0, scale_x, scale_y);
                         canvas->dirty = true;
                         ESP_LOGD(TAG, "DRAW_IMAGE: id=%u at (%d,%d) scale=%.2fx%.2f on canvas %u",
