@@ -1832,6 +1832,27 @@ static int process_command(uint8_t msg_type, uint8_t cmd_type, uint8_t seq, cons
             }
             break;
 
+        case FMRB_LINK_GFX_FILL_TRIANGLES:
+            // Every triangle as FILL_TRIANGLE fills it, in one write transaction.
+            if (size >= sizeof(fmrb_link_graphics_triangles_t)) {
+                const fmrb_link_graphics_triangles_t *cmd = (const fmrb_link_graphics_triangles_t*)data;
+                if (size < fmrb_link_graphics_triangles_size(cmd)) break;
+                LovyanGFX* target = resolve_draw_target(cmd->canvas_id);
+                if (!target) return -1;
+                const uint8_t *xy = data + sizeof(*cmd);
+                const uint8_t *cols = xy + (size_t)cmd->count * 12;
+                target->startWrite();
+                for (int i = 0; i < cmd->count; i++) {
+                    int16_t t[6];
+                    for (int j = 0; j < 6; j++) t[j] = fmrb_link_graphics_lines_coord(xy, 6 * (size_t)i + j);
+                    target->fillTriangle(t[0], t[1], t[2], t[3], t[4], t[5],
+                                         (uint8_t)(cmd->per_tri ? cols[i] : cmd->color));  // RGB332, as FILL_TRIANGLE's
+                }
+                target->endWrite();
+                return 0;
+            }
+            break;
+
         case FMRB_LINK_GFX_DRAW_ARC:
             if (size >= sizeof(fmrb_link_graphics_arc_t)) {
                 const fmrb_link_graphics_arc_t *cmd = (const fmrb_link_graphics_arc_t*)data;
