@@ -18,7 +18,9 @@
 // doc/area512_compat A4a). Numbered for the next release while it is made.
 // 3.8.0 / link 10: DRAW_LINES, and the number of presents handled is reported
 // to the core (fmruby-core doc/line_batch_3d, doc/present_pacing).
-#define FMRB_GA_FW_VERSION "3.8.0"
+// 3.9.0 / link 11: FILL_TRIANGLES (fmruby-core doc/line_batch_3d), and only
+// the changed parts of a frame are drawn (doc/partial_present).
+#define FMRB_GA_FW_VERSION "3.9.0"
 
 // FMRB_LINK_VERSION: the one in fmruby-core (components/fmrb_wire), which
 // both sides are built from.
